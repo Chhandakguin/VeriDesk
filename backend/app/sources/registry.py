@@ -1,0 +1,417 @@
+"""Default-deny market data source rights register (DC-01, DC-02, E-05).
+
+Rights configuration is trusted deployment metadata, never user-feed or model
+editable. Every permission defaults to ``"unknown"`` and every check fails
+closed unless the applicable permission is explicitly ``"allowed"`` and the
+source is not excluded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+PermissionState = Literal["allowed", "denied", "unknown"]
+OperationName = Literal[
+    "retrieval",
+    "storage",
+    "excerpts",
+    "derived_output",
+    "display_export",
+    "model_transfer",
+    "attribution",
+    "deletion",
+]
+
+ALL_PERMISSION_OPERATIONS: tuple[OperationName, ...] = (
+    "retrieval",
+    "storage",
+    "excerpts",
+    "derived_output",
+    "display_export",
+    "model_transfer",
+    "attribution",
+    "deletion",
+)
+
+
+class SourceRightsError(PermissionError):
+    """Raised when a requested operation is not explicitly permitted."""
+
+    def __init__(
+        self,
+        source_id: str,
+        operation: str,
+        state: str,
+        reason: str,
+    ) -> None:
+        super().__init__(
+            f"Source '{source_id}' denied for '{operation}' (state={state}): {reason}"
+        )
+        self.source_id = source_id
+        self.operation = operation
+        self.state = state
+        self.reason = reason
+
+
+class SourcePermissions(BaseModel):
+    """Per-operation rights matrix; every field defaults to ``"unknown"``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    retrieval: PermissionState = "unknown"
+    storage: PermissionState = "unknown"
+    excerpts: PermissionState = "unknown"
+    derived_output: PermissionState = "unknown"
+    display_export: PermissionState = "unknown"
+    model_transfer: PermissionState = "unknown"
+    attribution: PermissionState = "unknown"
+    deletion: PermissionState = "unknown"
+
+    @classmethod
+    def all_denied(cls) -> SourcePermissions:
+        """Return a permissions object with every operation explicitly denied."""
+        return cls(**{op: "denied" for op in ALL_PERMISSION_OPERATIONS})
+
+
+class SourceRightsEntry(BaseModel):
+    """Trusted deployment metadata describing a single data source's rights."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")
+    provider: str = Field(min_length=1, max_length=128)
+    terms_url: str | None = Field(default=None, max_length=512)
+    terms_version: str | None = Field(default=None, max_length=64)
+    terms_date: str | None = Field(default=None, max_length=32)
+    entitlement_reference: str | None = Field(default=None, max_length=256)
+    permitted_purpose: str | None = Field(default=None, max_length=256)
+    permitted_audience: str | None = Field(default=None, max_length=256)
+    storage_ttl_seconds: int | None = Field(default=None, ge=0)
+    attribution_text: str | None = Field(default=None, max_length=512)
+    deletion_policy: str | None = Field(default=None, max_length=256)
+    permissions: SourcePermissions = Field(default_factory=SourcePermissions)
+    excluded: bool = False
+    exclusion_reason: str | None = Field(default=None, max_length=256)
+    notes: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _validate_exclusion_consistency(self) -> SourceRightsEntry:
+        if self.excluded and not self.exclusion_reason:
+            raise ValueError("Excluded sources must provide an exclusion_reason.")
+        if self.excluded:
+            for op in ALL_PERMISSION_OPERATIONS:
+                if getattr(self.permissions, op) == "allowed":
+                    raise ValueError(
+                        f"Excluded source '{self.source_id}' cannot allow '{op}'."
+                    )
+        return self
+
+    def get_permission_state(self, operation: OperationName) -> PermissionState:
+        """Return the explicit permission state for a single operation."""
+        return getattr(self.permissions, operation)
+
+
+class SourceRightsRegister:
+    """In-memory default-deny register enforcing source rights fail-closed."""
+
+    def __init__(self, entries: list[SourceRightsEntry] | None = None) -> None:
+        self._entries: dict[str, SourceRightsEntry] = {}
+        for entry in entries or []:
+            self.register(entry)
+
+    def register(self, entry: SourceRightsEntry) -> None:
+        """Register or reject duplicate source_id entries."""
+        if entry.source_id in self._entries:
+            raise ValueError(f"Duplicate source_id '{entry.source_id}' in register.")
+        self._entries[entry.source_id] = entry
+
+    def get(self, source_id: str) -> SourceRightsEntry | None:
+        """Return the registered entry if present, else None."""
+        return self._entries.get(source_id)
+
+    def list_sources(self) -> list[SourceRightsEntry]:
+        """Return all registered source entries sorted by source_id."""
+        return [self._entries[key] for key in sorted(self._entries)]
+
+    def is_operation_permitted(
+        self,
+        source_id: str,
+        operation: OperationName,
+    ) -> bool:
+        """Fail-closed check: True only if registered, not excluded, and allowed."""
+        if operation not in ALL_PERMISSION_OPERATIONS:
+            return False
+        entry = self._entries.get(source_id)
+        if entry is None or entry.excluded:
+            return False
+        return entry.get_permission_state(operation) == "allowed"
+
+    def require_operation_permitted(
+        self,
+        source_id: str,
+        operation: OperationName,
+    ) -> SourceRightsEntry:
+        """Return entry if operation is explicitly allowed, else raise SourceRightsError."""
+        if operation not in ALL_PERMISSION_OPERATIONS:
+            raise SourceRightsError(
+                source_id=source_id,
+                operation=str(operation),
+                state="unknown",
+                reason="Unrecognized operation.",
+            )
+        entry = self._entries.get(source_id)
+        if entry is None:
+            raise SourceRightsError(
+                source_id=source_id,
+                operation=operation,
+                state="unknown",
+                reason="Source is not registered (default deny).",
+            )
+        if entry.excluded:
+            raise SourceRightsError(
+                source_id=source_id,
+                operation=operation,
+                state="denied",
+                reason=entry.exclusion_reason or "Source is excluded.",
+            )
+        state = entry.get_permission_state(operation)
+        if state != "allowed":
+            raise SourceRightsError(
+                source_id=source_id,
+                operation=operation,
+                state=state,
+                reason=f"Permission '{operation}' is '{state}' (requires 'allowed').",
+            )
+        return entry
+
+    def require_operations_permitted(
+        self,
+        source_id: str,
+        operations: tuple[OperationName, ...] | list[OperationName],
+    ) -> SourceRightsEntry:
+        """Verify all requested operations are explicitly allowed."""
+        if not operations:
+            raise SourceRightsError(
+                source_id=source_id,
+                operation="",
+                state="unknown",
+                reason="At least one operation must be specified.",
+            )
+        entry: SourceRightsEntry | None = None
+        for op in operations:
+            entry = self.require_operation_permitted(source_id, op)
+        assert entry is not None
+        return entry
+
+    def require_storage_within_ttl(
+        self,
+        source_id: str,
+        requested_ttl_seconds: int | None = None,
+    ) -> SourceRightsEntry:
+        """Ensure storage is allowed and requested TTL does not exceed source limit."""
+        entry = self.require_operation_permitted(source_id, "storage")
+        if entry.storage_ttl_seconds == 0 and (
+            requested_ttl_seconds is None or requested_ttl_seconds > 0
+        ):
+            raise SourceRightsError(
+                source_id=source_id,
+                operation="storage",
+                state="denied",
+                reason="Source storage_ttl_seconds is 0 (no persistent storage).",
+            )
+        if (
+            entry.storage_ttl_seconds is not None
+            and requested_ttl_seconds is not None
+            and requested_ttl_seconds > entry.storage_ttl_seconds
+        ):
+            raise SourceRightsError(
+                source_id=source_id,
+                operation="storage",
+                state="denied",
+                reason=(
+                    f"Requested TTL {requested_ttl_seconds}s exceeds "
+                    f"source limit {entry.storage_ttl_seconds}s."
+                ),
+            )
+        return entry
+
+    def rights_hash(self) -> str:
+        """Return canonical SHA-256 hash over sorted source rights entries."""
+        payload = [entry.model_dump(mode="json") for entry in self.list_sources()]
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _build_default_entries() -> list[SourceRightsEntry]:
+    """Return the initial documented source candidates from ARCHITECTURE.md §5."""
+    return [
+        SourceRightsEntry(
+            source_id="fictional_fixture",
+            provider="PromptWaves Internal Synthetic Fixtures",
+            terms_url=None,
+            terms_version="fixture-v1",
+            terms_date="2026-12-10",
+            entitlement_reference="internal-original-synthetic",
+            permitted_purpose="Offline P0 testing, evaluation, and clearly labeled demo",
+            permitted_audience="Hackathon judges and developers (fixture mode only)",
+            storage_ttl_seconds=None,
+            attribution_text="Synthetic fictional fixture data (non-real).",
+            deletion_policy="Local workspace lifecycle",
+            permissions=SourcePermissions(
+                retrieval="allowed",
+                storage="allowed",
+                excerpts="allowed",
+                derived_output="allowed",
+                display_export="allowed",
+                model_transfer="allowed",
+                attribution="allowed",
+                deletion="allowed",
+            ),
+            notes="Must always be explicitly labeled fixture mode; never substitute for real data.",
+        ),
+        SourceRightsEntry(
+            source_id="authorized_csv",
+            provider="Operator-Supplied Authorized Local CSV",
+            terms_url=None,
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose="Real-data fallback only when operator attaches verified provenance",
+            permitted_audience=None,
+            storage_ttl_seconds=0,
+            attribution_text=None,
+            deletion_policy="Delete on entitlement expiry or operator request",
+            permissions=SourcePermissions(),
+            notes="Default-deny until dataset-specific entitlement and terms are verified.",
+        ),
+        SourceRightsEntry(
+            source_id="nse_mcp_cmmkt",
+            provider="National Stock Exchange of India (NSE MCP Cash Market)",
+            terms_url="https://www.nseindia.com/terms-of-use",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose=None,
+            permitted_audience=None,
+            permissions=SourcePermissions(),
+            notes="Endpoint https://mcp.nseindia.in/cmmkt/mcp; terms/model_transfer unresolved.",
+        ),
+        SourceRightsEntry(
+            source_id="nse_mcp_bhavcopy",
+            provider="National Stock Exchange of India (NSE MCP Bhavcopy)",
+            terms_url="https://www.nseindia.com/terms-of-use",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose=None,
+            permitted_audience=None,
+            permissions=SourcePermissions(),
+            notes="Endpoint https://mcp.nseindia.in/bhavcopy/cm/mcp; terms/model_transfer unresolved.",
+        ),
+        SourceRightsEntry(
+            source_id="nse_mcp_docs",
+            provider="National Stock Exchange of India (NSE MCP Documentation)",
+            terms_url="https://www.nseindia.in/nse-mcp",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose=None,
+            permitted_audience=None,
+            permissions=SourcePermissions(),
+            notes="Documentation landing page; access and reuse terms unresolved.",
+        ),
+        SourceRightsEntry(
+            source_id="nse_licensed_eod",
+            provider="National Stock Exchange of India (Licensed EOD / History)",
+            terms_url="https://www.nseindia.com/market-data/data-products",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose=None,
+            permitted_audience=None,
+            permissions=SourcePermissions(),
+            notes="Conditional paid subscription route; no account or license active.",
+        ),
+        SourceRightsEntry(
+            source_id="issuer_ir_filings",
+            provider="Corporate Issuer Investor Relations / Exchange Filings",
+            terms_url=None,
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permissions=SourcePermissions(),
+            notes="Per-document URL, date, and usage rights verification required.",
+        ),
+        SourceRightsEntry(
+            source_id="rbi_dbie",
+            provider="Reserve Bank of India (RBI Releases / DBIE)",
+            terms_url="https://www.rbi.org.in/",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permissions=SourcePermissions(),
+            notes="Official macro candidate; reuse/disclaimer terms require verification.",
+        ),
+        SourceRightsEntry(
+            source_id="sebi_releases",
+            provider="Securities and Exchange Board of India (SEBI)",
+            terms_url="https://www.sebi.gov.in/",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permissions=SourcePermissions(),
+            notes="Official regulatory releases candidate; reuse terms require verification.",
+        ),
+        SourceRightsEntry(
+            source_id="gdelt_doc_2",
+            provider="GDELT Project (DOC 2.0 Discovery API)",
+            terms_url="https://www.gdeltproject.org/about.html#termsofuse",
+            terms_version=None,
+            terms_date=None,
+            entitlement_reference=None,
+            permitted_purpose="Article discovery only; original publisher controls text rights",
+            permissions=SourcePermissions(
+                retrieval="unknown",
+                storage="unknown",
+                excerpts="denied",
+                derived_output="unknown",
+                display_export="denied",
+                model_transfer="denied",
+                attribution="unknown",
+                deletion="unknown",
+            ),
+            notes="Discovery only; resolve original publisher rights before excerpting or model transfer.",
+        ),
+        SourceRightsEntry(
+            source_id="yfinance",
+            provider="Yahoo Finance via yfinance",
+            terms_url="https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html",
+            permissions=SourcePermissions.all_denied(),
+            excluded=True,
+            exclusion_reason="Personal-use limitation; keyless library does not grant redistribution.",
+        ),
+        SourceRightsEntry(
+            source_id="upstox",
+            provider="Upstox Broker API",
+            terms_url="https://upstox.com/developer/api-documentation/",
+            permissions=SourcePermissions.all_denied(),
+            excluded=True,
+            exclusion_reason="Excluded under SEC-02 (no broker OAuth/connection, even read-only).",
+        ),
+        SourceRightsEntry(
+            source_id="unofficial_nse_wrappers",
+            provider="Unofficial NSE Scraping Wrappers",
+            permissions=SourcePermissions.all_denied(),
+            excluded=True,
+            exclusion_reason="Excluded: no scraping or access-control bypass.",
+        ),
+    ]
+
+
+def get_default_register() -> SourceRightsRegister:
+    """Construct a fresh default-deny SourceRightsRegister with documented candidates."""
+    return SourceRightsRegister(_build_default_entries())

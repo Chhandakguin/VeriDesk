@@ -1,0 +1,55 @@
+{
+  "fixture_label": "FICTIONAL_FIXTURE",
+  "is_synthetic": true,
+  "source_id": "fictional_fixture",
+  "rights_version": "fixture-v1",
+  "exchange": "FICTIONAL_NSE",
+  "currency": "INR",
+  "benchmark": {
+    "benchmark_id": "FICT_IDX_50",
+    "name": "Fictional Nifty-Style 50 Index",
+    "currency": "INR",
+    "exchange": "FICTIONAL_NSE",
+    "basis": "split_adjusted_price",
+    "is_synthetic": true,
+    "fixture_label": "FICTIONAL_FIXTURE"
+  },
+  "companies": [
+    {
+      "company_id": "FICT_IND_01",
+      "name": "Vanguard Synthetic Engineering Ltd",
+      "symbol": "VSE_FICT",
+      "isin": "INF000FICT01",
+      "exchange": "FICTIONAL_NSE",
+      "sector": "Fictional Industrials",
+      "currency": "INR",
+      "sector_evidence_id": "ev_fict_sector_ind_01",
+      "is_synthetic": true,
+      "fixture_label": "FICTIONAL_FIXTURE"
+    },
+    {
+      "company_id": "FICT_FIN_01",
+      "name": "Deccan Fictional Finance Corp",
+      "symbol": "DFF_FICT",
+      "isin": "INF000FICT02",
+      "exchange": "FICTIONAL_NSE",
+      "sector": "Fictional Financial Services",
+      "currency": "INR",
+      "sector_evidence_id": "ev_fict_sector_fin_01",
+      "is_synthetic": true,
+      "fixture_label": "FICTIONAL_FIXTURE"
+    },
+    {
+      "company_id": "FICT_IND_02",
+      "name": "Aravalli Synthetic Components Ltd",
+      "symbol": "ASC_FICT",
+      "isin": "INF000FICT03",
+      "exchange": "FICTIONAL_NSE",
+      "sector": "Fictional Industrials",
+      "currency": "INR",
+      "sector_evidence_id": "ev_fict_sector_ind_02",
+      "is_synthetic": true,
+      "fixture_label": "FICTIONAL_FIXTURE"
+    }
+  ]
+}

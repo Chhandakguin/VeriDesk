@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Internal planning documents
+PROBLEM_STATEMENT.md
+SOLUTION.md
+ARCHITECTURE.md
+AGENTS.md
+TASKS.md
+.planning/
+.agent/
+.agents/
+_agent/
+_agents/
+specs/
+
+# Logs and temporary files
+*.log
+tmp/
+.DS_Store

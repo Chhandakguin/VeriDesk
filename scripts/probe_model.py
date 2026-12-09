@@ -235,7 +235,6 @@ def probe_structured_output(client: Any, model_id: str) -> dict[str, Any]:
             model=model_id,
             contents=prompt,
             config=types.GenerateContentConfig(
-                temperature=0.0,
                 max_output_tokens=256,
                 response_mime_type="application/json",
                 response_json_schema=FictionalResearchProbe.model_json_schema(),
@@ -279,10 +278,70 @@ def run_probe(settings: Settings | None = None) -> dict[str, Any]:
     }
 
 
+def run_structured_probe_bounded(
+    settings: Settings | None = None,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """Run structured-output probe with <= 3 total generation requests."""
+    resolved_settings = settings or get_settings()
+    api_key = require_api_key(resolved_settings)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+    )
+
+    try:
+        available = list_text_models(client)
+    except Exception as exc:
+        raise classify_api_error(exc) from exc
+
+    available_set = set(available)
+    attempts: list[dict[str, Any]] = []
+
+    def _try_model(model_id: str) -> dict[str, Any] | None:
+        try:
+            res = probe_structured_output(client, model_id)
+            attempts.append({"model": model_id, "status": "ok"})
+            return {
+                "selected_model": model_id,
+                "attempts": attempts,
+                "structured_probe": res,
+            }
+        except ProbeError as exc:
+            attempts.append({"model": model_id, "status": "error", "error": exc.to_dict()})
+            return None
+
+    # Attempt 1: gemini-3.5-flash-lite
+    if "gemini-3.5-flash-lite" in available_set:
+        res = _try_model("gemini-3.5-flash-lite")
+        if res is not None:
+            return res
+        # Attempt 2: bounded backoff retry on 503
+        if attempts[-1]["error"]["status_code"] == 503:
+            sleep_fn(2.0)
+            res = _try_model("gemini-3.5-flash-lite")
+            if res is not None:
+                return res
+
+    # Attempt 3: fallback to gemini-3.1-flash-lite or gemini-2.5-flash-lite
+    for fallback in ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite"):
+        if len(attempts) >= 3:
+            break
+        if fallback in available_set:
+            res = _try_model(fallback)
+            if res is not None:
+                return res
+            break
+
+    last_err = attempts[-1]["error"] if attempts else {"category": "model_unavailable", "status_code": 404, "message": "No candidate model available."}
+    raise ProbeError(last_err["category"], last_err["status_code"], f"All {len(attempts)} attempts failed; last: {last_err['message']}")
+
+
 def main() -> int:
     """CLI entrypoint printing only sanitized JSON output."""
+    structured_only = "--structured-only" in sys.argv[1:]
     try:
-        report = run_probe()
+        report = run_structured_probe_bounded() if structured_only else run_probe()
     except ProbeError as exc:
         print(json.dumps({"ok": False, "error": exc.to_dict()}, indent=2))
         return 1

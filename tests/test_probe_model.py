@@ -105,3 +105,40 @@ def test_offline_fake_client_probes() -> None:
     struct_res = probe_structured_output(fake_client, "gemini-3.5-flash-lite")
     assert text_res["status"] == "ok"
     assert struct_res["validation_passed"] is True
+
+
+def test_bounded_structured_probe_retries_503_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bounded structured probe retries 503 once then falls back within 3 total calls."""
+    import scripts.probe_model as pm
+
+    calls: list[str] = []
+    fake_usage = SimpleNamespace(prompt_token_count=10, candidates_token_count=5, total_token_count=15)
+    fake_candidate = SimpleNamespace(finish_reason="STOP")
+
+    class FakeModels:
+        def list(self):  # noqa: ANN201
+            return [
+                SimpleNamespace(name="models/gemini-3.5-flash-lite", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.1-flash-lite", supported_actions=["generateContent"]),
+            ]
+
+        def generate_content(self, *, model, contents, config):  # noqa: ANN001, ANN201
+            calls.append(model)
+            if model == "gemini-3.5-flash-lite":
+                raise genai_errors.APIError(
+                    code=503,
+                    response_json={"error": {"code": 503, "status": "UNAVAILABLE", "message": "busy"}},
+                )
+            return SimpleNamespace(
+                text='{"company_name":"ACME","stance":"mixed","cited_fact_ids":["F-001"],"summary":"Fallback ok"}',
+                usage_metadata=fake_usage,
+                candidates=[fake_candidate],
+            )
+
+    monkeypatch.setattr(pm.genai, "Client", lambda **kwargs: SimpleNamespace(models=FakeModels()))
+    settings = Settings(_env_file=None, gemini_api_key="dummy-key")
+    res = pm.run_structured_probe_bounded(settings=settings, sleep_fn=lambda _: None)
+    assert res["selected_model"] == "gemini-3.1-flash-lite"
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert len(calls) == 3
+

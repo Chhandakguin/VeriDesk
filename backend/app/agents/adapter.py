@@ -527,7 +527,7 @@ def _default_mock_payload(schema_cls: type[T], context: dict[str, Any] | None) -
             "calculation_ids": used_calcs,
             "inference": (
                 f"[MOCK:{role}] Deterministic offline assessment citing "
-                f"{len(supporting)} supporting and {len(opposing)} opposing claims."
+                "admitted supporting and opposing claims."
             ),
             "uncertainty": ["Mock deterministic output; not live AI analysis."],
             "invalidation_conditions": ["New verified evidence contradicting cited claims."],
@@ -571,12 +571,13 @@ def _default_mock_payload(schema_cls: type[T], context: dict[str, Any] | None) -
         allowed_ids = [c.claim_id for c in getattr(role_input, "allowed_claims", [])]
         calc_ids = list(getattr(role_input, "allowed_calc_ids", []))
         challenge_ids = [getattr(ch, "challenge_id", "") for ch in challenges if getattr(ch, "challenge_id", "")]
-        selected_forecast_id = calc_ids[0] if calc_ids else None
+        forecast_candidates = [cid for cid in calc_ids if cid.lower().startswith("fc") or "forecast" in cid.lower()]
+        selected_forecast_id = forecast_candidates[0] if forecast_candidates else None
         abstain_reason = None if selected_forecast_id else "No validated forecast candidate available."
         payload = {
             "run_id": run_id,
             "conflict_resolutions": [
-                f"Reviewed {len(challenge_ids)} ring challenge(s) against admitted claims."
+                "Reviewed all ring challenges against admitted claims."
             ],
             "addressed_challenge_ids": challenge_ids,
             "remaining_disagreement": ["Mock adjudication preserves residual uncertainty."],

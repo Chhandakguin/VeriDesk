@@ -1,23 +1,85 @@
-"""FastAPI application entrypoint with minimal liveness endpoint."""
+"""FastAPI application entrypoint with lifespan, recovery, and /api/v1 routes (TASK 013)."""
+
+from __future__ import annotations
+
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import FastAPI
 
-from backend.app.config import get_settings
+from backend.app.agents.adapter import ModelAdapter
+from backend.app.api.routes import SessionRateLimiter, router as api_router
+from backend.app.config import Settings, get_settings
+from backend.app.orchestration.budget import ApplicationBudgetGate
+from backend.app.orchestration.worker import BoundedRunWorker, recover_unfinished_runs
+from backend.app.records.db import connect, run_migrations
+from backend.app.records.repository import ResearchRepository
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_DEFAULT_FIXTURES_DIR = _REPO_ROOT / "fixtures"
+_DEFAULT_MIGRATIONS_DIR = _REPO_ROOT / "backend" / "migrations"
 
 
-def create_app() -> FastAPI:
-    """Construct and configure the FastAPI application."""
-    settings = get_settings()
+def create_app(
+    *,
+    settings: Settings | None = None,
+    db_path: Path | str | None = None,
+    fixtures_dir: Path | None = None,
+    migrations_dir: Path | None = None,
+    adapter_override: ModelAdapter | None = None,
+    budget_gate: ApplicationBudgetGate | None = None,
+) -> FastAPI:
+    """Construct and configure the FastAPI application with bounded worker and DB."""
+    resolved_settings = settings or get_settings()
+    resolved_db = Path(db_path or resolved_settings.database_path)
+    resolved_fixtures = fixtures_dir or _DEFAULT_FIXTURES_DIR
+    resolved_migrations = migrations_dir or _DEFAULT_MIGRATIONS_DIR
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        run_migrations(resolved_db, resolved_migrations)
+        recover_unfinished_runs(resolved_db)
+        application.state.worker.start()
+        try:
+            yield
+        finally:
+            application.state.worker.shutdown(timeout=5.0)
+
     application = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
+        title=resolved_settings.app_name,
+        version=resolved_settings.app_version,
+        lifespan=lifespan,
     )
 
-    @application.get("/api/v1/health", tags=["system"])
-    def health() -> dict[str, str]:
-        """Liveness check only; no external calls or secrets."""
-        return {"status": "ok"}
+    repo = ResearchRepository(resolved_db)
+    secret = resolved_settings.session_secret.get_secret_value().strip() or secrets.token_hex(32)
 
+    def _lookup_session_by_token_hash(token_hash: str) -> dict[str, str] | None:
+        with connect(resolved_db) as conn:
+            row = conn.execute(
+                "SELECT session_id, mode, expires_at, created_at FROM sessions WHERE auth_token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    application.state.settings = resolved_settings
+    application.state.repo = repo
+    application.state.db_path = resolved_db
+    application.state.fixtures_dir = resolved_fixtures
+    application.state.session_secret = secret
+    application.state.lookup_session_by_token_hash = _lookup_session_by_token_hash
+    application.state.budget_gate = budget_gate or ApplicationBudgetGate()
+    application.state.rate_limiter = SessionRateLimiter(max_per_minute=5)
+    application.state.adapter_override = adapter_override
+    application.state.worker = BoundedRunWorker(
+        db_path=resolved_db,
+        settings=resolved_settings,
+        fixtures_dir=resolved_fixtures,
+    )
+
+    application.include_router(api_router)
     return application
 
 

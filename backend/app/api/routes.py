@@ -1,0 +1,528 @@
+"""FastAPI /api/v1 endpoints implementing ARCHITECTURE.md §11 contracts (TASK 013)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from pydantic import Field
+
+from backend.app.config import Settings
+from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
+from backend.app.orchestration.worker import BoundedRunWorker, QueuedJob, QueueFullError
+from backend.app.policy import InstitutionalPolicy
+from backend.app.records.db import connect
+from backend.app.records.hashing import canonical_hash
+from backend.app.records.repository import (
+    IdempotencyConflictError,
+    RecordNotFoundError,
+    ResearchRepository,
+    SessionIsolationError,
+)
+from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel
+from backend.app.schemas.risk import DataMode, ModelMode
+from backend.app.schemas.runs import ResearchRun
+from backend.app.sources.import_csv import load_fixture_bundle
+
+SESSION_COOKIE_NAME = "pw_session"
+DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
+
+
+class CreateSessionRequest(StrictModel):
+    """POST /api/v1/sessions request contract."""
+
+    passcode: NonEmptyStr = Field(max_length=128)
+    mode: DataMode = "fixture"
+
+
+class CreateSessionResponse(StrictModel):
+    """POST /api/v1/sessions response contract."""
+
+    session_id: Identifier
+    mode: DataMode
+    expires_at: str
+
+
+class CreateRunRequest(StrictModel):
+    """POST /api/v1/runs request contract (P0: exactly one company_id)."""
+
+    company_ids: list[Identifier] = Field(min_length=1, max_length=1)
+    as_of: datetime | None = None
+    data_mode: DataMode = "fixture"
+    model_mode: ModelMode | None = None
+
+
+class CreateRunResponse(StrictModel):
+    """POST /api/v1/runs 202 Accepted response contract."""
+
+    run_id: Identifier
+    status: str
+    status_url: str
+
+
+class SessionRateLimiter:
+    """In-memory per-session create-run rate limiter (5 requests/minute)."""
+
+    def __init__(self, *, max_per_minute: int = 5) -> None:
+        self.max_per_minute = max_per_minute
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+
+    def check_and_record(self, session_id: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            dq = self._hits.setdefault(session_id, deque())
+            while dq and dq[0] <= now - 60.0:
+                dq.popleft()
+            if len(dq) >= self.max_per_minute:
+                return False
+            dq.append(now)
+            return True
+
+
+def _hash_token(token: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _api_error(
+    status_code: int,
+    *,
+    code: str,
+    message: str,
+    stage: str = "queued",
+    retryable: bool = False,
+) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={
+            "code": code,
+            "message": message,
+            "stage": stage,
+            "retryable": retryable,
+            "request_id": f"req_{uuid.uuid4().hex[:10]}",
+        },
+    )
+
+
+def _check_same_origin(request: Request) -> None:
+    """CSRF origin check on mutating requests when Origin header is present."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    parsed = urlparse(origin)
+    host = request.headers.get("host", "")
+    if parsed.netloc and host and parsed.netloc != host:
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+
+
+def _get_state(request: Request) -> Any:
+    return request.app.state
+
+
+def _require_session(request: Request) -> dict[str, Any]:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise _api_error(401, code="unauthenticated", message="Valid session cookie required.")
+    state = _get_state(request)
+    repo: ResearchRepository = state.repo
+    secret: str = state.session_secret
+    token_hash = _hash_token(token, secret)
+    session = repo.get_session_by_token_hash(token_hash) if hasattr(repo, "get_session_by_token_hash") else None
+    if session is None:
+        # Fallback lookup via direct query helper on state
+        session = state.lookup_session_by_token_hash(token_hash)
+    if session is None:
+        raise _api_error(401, code="invalid_session", message="Session not found or expired.")
+    expires_at = datetime.fromisoformat(session["expires_at"])
+    if expires_at <= datetime.now(timezone.utc):
+        raise _api_error(401, code="session_expired", message="Session expired.")
+    return session
+
+
+router = APIRouter(prefix="/api/v1", tags=["research"])
+
+
+@router.get("/health")
+def health() -> dict[str, str]:
+    """200 liveness only, no external calls or secrets."""
+    return {"status": "ok"}
+
+
+@router.get("/readiness")
+def readiness(request: Request, response: Response) -> dict[str, Any]:
+    """Readiness of DB, configured model/mode, budget gate, and blockers."""
+    state = _get_state(request)
+    settings: Settings = state.settings
+    budget: ApplicationBudgetGate = state.budget_gate
+    blockers: list[str] = []
+
+    db_ok = False
+    try:
+        state.repo.list_runs(session_id="__readiness_probe__")
+        db_ok = True
+    except Exception:
+        blockers.append("database_unavailable")
+
+    if settings.model_mode == "live":
+        if not settings.gemini_api_key.get_secret_value().strip():
+            blockers.append("missing_gemini_api_key")
+        if not settings.gemini_model.strip():
+            blockers.append("missing_gemini_model")
+
+    if settings.data_mode == "real":
+        blockers.append("real_market_data_rights_unverified")
+
+    ready = db_ok and not blockers
+    if not ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    snap = budget.snapshot()
+    return {
+        "ready": ready,
+        "db_ok": db_ok,
+        "data_mode": settings.data_mode,
+        "model_mode": settings.model_mode,
+        "configured_model": settings.gemini_model or None,
+        "queue_pending": state.worker.pending_count(),
+        "active_run_id": state.worker.active_run_id(),
+        "budget": {
+            "rpm_used": snap.rpm_used,
+            "rpm_limit": snap.rpm_limit,
+            "input_tpm_used": snap.input_tpm_used,
+            "input_tpm_limit": snap.input_tpm_limit,
+            "rpd_used": snap.rpd_used,
+            "rpd_limit": snap.rpd_limit,
+        },
+        "blockers": blockers,
+    }
+
+
+@router.post("/sessions", status_code=status.HTTP_201_CREATED, response_model=CreateSessionResponse)
+def create_session(payload: CreateSessionRequest, request: Request, response: Response) -> CreateSessionResponse:
+    """Exchange demo passcode + mode for same-origin HttpOnly session cookie."""
+    _check_same_origin(request)
+    state = _get_state(request)
+    settings: Settings = state.settings
+
+    expected_passcode = settings.demo_passcode.get_secret_value().strip() or DEFAULT_LOCAL_PASSCODE
+    if not hmac.compare_digest(payload.passcode, expected_passcode):
+        raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
+
+    if payload.mode == "real":
+        raise _api_error(503, code="real_data_unavailable", message="Real market data adapters are not cleared for public demo.")
+
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = _hash_token(raw_token, state.session_secret)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+
+    state.repo.create_session(
+        session_id=session_id,
+        auth_token_hash=token_hash,
+        mode=payload.mode,
+        expires_at=expires_at,
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        samesite="strict",
+        secure=False,
+        max_age=8 * 3600,
+    )
+    return CreateSessionResponse(session_id=session_id, mode=payload.mode, expires_at=expires_at.isoformat())
+
+
+@router.get("/companies")
+def list_companies(request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
+    """Return session-permitted company universe, sector, coverage, and freshness."""
+    state = _get_state(request)
+    fixtures_dir: Path = state.fixtures_dir
+    bundle = load_fixture_bundle(fixtures_dir)
+    latest_date = max(b.session_date for b in bundle.prices.bars).isoformat()
+    companies = []
+    for c in bundle.companies.companies:
+        cid = c.company_id
+        price_count = sum(1 for b in bundle.prices.bars if b.instrument_id == cid)
+        companies.append(
+            {
+                "company_id": cid,
+                "ticker": c.symbol,
+                "name": c.name,
+                "sector": c.sector,
+                "exchange": c.exchange,
+                "data_mode": "fixture",
+                "is_synthetic": c.is_synthetic,
+                "fixture_label": c.fixture_label,
+                "aligned_sessions": price_count,
+                "latest_session": latest_date,
+            }
+        )
+    return {"session_id": session["session_id"], "data_mode": "fixture", "companies": companies}
+
+
+@router.post("/runs", status_code=status.HTTP_202_ACCEPTED, response_model=CreateRunResponse)
+def create_run(
+    payload: CreateRunRequest,
+    request: Request,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: dict[str, Any] = Depends(_require_session),
+) -> CreateRunResponse:
+    """Create and enqueue a bounded research run with Idempotency-Key and session isolation."""
+    _check_same_origin(request)
+    if not idempotency_key or not idempotency_key.strip():
+        raise _api_error(400, code="missing_idempotency_key", message="Idempotency-Key header is required.")
+
+    state = _get_state(request)
+    settings: Settings = state.settings
+    repo: ResearchRepository = state.repo
+    session_id = session["session_id"]
+
+    if payload.data_mode == "real":
+        raise _api_error(503, code="real_data_unavailable", message="Real market data adapters are not cleared.")
+
+    effective_model_mode: ModelMode = payload.model_mode or settings.model_mode
+    if effective_model_mode == "live":
+        if not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip():
+            raise _api_error(503, code="live_model_unconfigured", message="Live Gemini model credentials or model ID missing.")
+
+    company_id = payload.company_ids[0]
+    bundle = load_fixture_bundle(state.fixtures_dir)
+    if not any(c.company_id == company_id for c in bundle.companies.companies):
+        raise _api_error(404, code="unknown_company", message=f"Company '{company_id}' not found in permitted universe.")
+
+    default_as_of = max(b.available_at for b in bundle.prices.bars if b.instrument_id == company_id)
+    as_of_dt = payload.as_of or default_as_of
+    if as_of_dt.tzinfo is None:
+        as_of_dt = as_of_dt.replace(tzinfo=timezone.utc)
+
+    # Check idempotency before rate/queue limits so retries of identical key return existing run cleanly
+    request_body_hash = canonical_hash(
+        {
+            "company_ids": payload.company_ids,
+            "as_of": as_of_dt.isoformat(),
+            "data_mode": payload.data_mode,
+            "model_mode": effective_model_mode,
+        }
+    )
+    with connect(state.db_path) as conn:
+        row = conn.execute(
+            "SELECT run_id, status, manifest_json FROM runs WHERE session_id = ? AND idempotency_key = ?",
+            (session_id, idempotency_key.strip()),
+        ).fetchone()
+    if row is not None:
+        existing_manifest = json.loads(row["manifest_json"]) if row["manifest_json"] else {}
+        if existing_manifest.get("request_body_hash") != request_body_hash:
+            raise _api_error(409, code="idempotency_conflict", message="Idempotency-Key reused with different request body.")
+        return CreateRunResponse(
+            run_id=row["run_id"],
+            status=row["status"],
+            status_url=f"/api/v1/runs/{row['run_id']}",
+        )
+
+    if not state.rate_limiter.check_and_record(session_id):
+        raise _api_error(429, code="rate_limit_exceeded", message="Too many run creation requests for this session.", retryable=True)
+
+    active_runs = [r for r in repo.list_runs(session_id=session_id) if r.status in ("queued", "running")]
+    if active_runs:
+        raise _api_error(429, code="session_active_run_limit", message="Only one active run per session is permitted.", retryable=True)
+
+    if effective_model_mode == "live":
+        try:
+            state.budget_gate.check_and_reserve_run(planned_calls=8, estimated_input_tokens=20_000)
+        except BudgetExhaustedError as exc:
+            raise _api_error(429, code=exc.code, message=exc.message, retryable=True) from exc
+
+    run_id = f"run_{uuid.uuid4().hex[:12]}"
+    run_model = ResearchRun(
+        run_id=run_id,
+        session_id=session_id,
+        company_ids=[company_id],
+        as_of=as_of_dt.date(),
+        data_mode=payload.data_mode,
+        model_mode=effective_model_mode,
+        status="queued",
+        stage="queued",
+        model_id=settings.gemini_model or "mock-deterministic-v1",
+        prompt_version="v1",
+        policy_hash=InstitutionalPolicy().policy_hash,
+        snapshot_hash="0" * 64,
+        feature_hash="0" * 64,
+        portfolio_input_hash="0" * 64,
+        created_at=datetime.now(timezone.utc),
+        idempotency_key=idempotency_key.strip(),
+    )
+    try:
+        repo.create_run(run_model, manifest={"request_body_hash": request_body_hash, "pipeline_stage": "queued"})
+        state.worker.enqueue(
+            QueuedJob(
+                run_id=run_id,
+                session_id=session_id,
+                company_id=company_id,
+                as_of=as_of_dt,
+                data_mode=payload.data_mode,
+                model_mode=effective_model_mode,
+                adapter_override=getattr(state, "adapter_override", None),
+            )
+        )
+    except IdempotencyConflictError as exc:
+        raise _api_error(409, code="idempotency_conflict", message=str(exc)) from exc
+    except QueueFullError as exc:
+        repo.update_run_stage(
+            run_id=run_id,
+            session_id=session_id,
+            stage="failed",
+            status="failed",
+            stage_status="failed",
+            sanitized_message=str(exc),
+        )
+        raise _api_error(429, code="queue_full", message=str(exc), retryable=True) from exc
+
+    return CreateRunResponse(
+        run_id=run_id,
+        status="queued",
+        status_url=f"/api/v1/runs/{run_id}",
+    )
+
+
+def _get_scoped_bundle(request: Request, run_id: str, session_id: str) -> dict[str, Any]:
+    state = _get_state(request)
+    try:
+        return state.repo.get_run_bundle(run_id, session_id=session_id)
+    except (RecordNotFoundError, SessionIsolationError) as exc:
+        raise _api_error(404, code="run_not_found", message="Research run not found.") from exc
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
+    """Return run status, stage events, manifest, arguments, thesis, forecasts, and portfolio."""
+    bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    run = bundle["run"]
+    manifest = bundle.get("manifest") or {}
+    stage_progress = {
+        "queued": 5,
+        "compliance": 20,
+        "quant": 35,
+        "committee_initial": 55,
+        "committee_challenge": 70,
+        "judge": 80,
+        "risk": 90,
+        "completed": 100,
+        "failed": 100,
+    }.get(run.stage, 0)
+    return {
+        "run_id": run.run_id,
+        "parent_id": run.parent_id,
+        "status": run.status,
+        "stage": run.stage,
+        "progress": stage_progress,
+        "as_of": run.as_of.isoformat(),
+        "mode": {"data_mode": run.data_mode, "model_mode": run.model_mode},
+        "errors": run.error.model_dump(mode="json") if run.error else None,
+        "usage": bundle.get("usage"),
+        "manifest": manifest,
+        "arguments": [a.model_dump(mode="json") for a in bundle["arguments"]],
+        "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,
+        "forecasts": [f.model_dump(mode="json") for f in bundle["forecasts"]],
+        "portfolio": bundle["portfolio"].model_dump(mode="json") if bundle["portfolio"] else None,
+        "stage_events": [e.model_dump(mode="json") for e in bundle["stage_events"]],
+    }
+
+
+@router.get("/runs/{run_id}/evidence")
+def list_run_evidence(
+    run_id: str,
+    request: Request,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=25, ge=1, le=100),
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
+    """Return paginated admitted/excluded claims and evidence decisions for a run."""
+    bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    manifest = bundle.get("manifest") or {}
+    decisions = manifest.get("evidence_decisions", [])
+    claims = bundle.get("run_claims", [])
+    return {
+        "run_id": run_id,
+        "total_decisions": len(decisions),
+        "offset": offset,
+        "limit": limit,
+        "decisions": decisions[offset : offset + limit],
+        "run_claims": claims[offset : offset + limit],
+    }
+
+
+@router.get("/runs/{run_id}/evidence/{evidence_id}")
+def get_evidence_detail(
+    run_id: str,
+    evidence_id: str,
+    request: Request,
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
+    """Return rights-filtered evidence passage/row for a run."""
+    bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    manifest = bundle.get("manifest") or {}
+    decisions = manifest.get("evidence_decisions", [])
+    decision = next((d for d in decisions if d.get("evidence_id") == evidence_id), None)
+    with connect(_get_state(request).db_path) as conn:
+        ev_row = conn.execute(
+            """
+            SELECT evidence_id, source_id, canonical_locator, passage_locator,
+                   permitted_excerpt, origin_cluster, published_at, status, reason
+            FROM evidence WHERE evidence_id = ?
+            """,
+            (evidence_id,),
+        ).fetchone()
+    if decision is None or ev_row is None:
+        raise _api_error(404, code="evidence_not_found", message="Evidence item not found for this run.")
+    ev = dict(ev_row)
+    return {
+        "run_id": run_id,
+        "evidence_id": ev["evidence_id"],
+        "source_id": ev["source_id"],
+        "canonical_locator": ev["canonical_locator"],
+        "passage_locator": ev["passage_locator"],
+        "permitted_excerpt": ev["permitted_excerpt"],
+        "origin_cluster": ev["origin_cluster"],
+        "published_at": ev["published_at"],
+        "support_status": ev["status"],
+        "reason": ev["reason"],
+    }
+
+
+@router.get("/runs/{run_id}/export")
+def export_run_bundle(
+    run_id: str,
+    request: Request,
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
+    """Return rights-filtered JSON audit export without raw model prompts or secrets."""
+    bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    run = bundle["run"]
+    manifest = bundle.get("manifest") or {}
+    return {
+        "schema_version": "1.0",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "run_id": run.run_id,
+        "status": run.status,
+        "data_mode": run.data_mode,
+        "model_mode": run.model_mode,
+        "manifest": manifest,
+        "usage": bundle.get("usage"),
+        "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,
+        "forecasts": [f.model_dump(mode="json") for f in bundle["forecasts"]],
+        "portfolio": bundle["portfolio"].model_dump(mode="json") if bundle["portfolio"] else None,
+        "arguments": [a.model_dump(mode="json") for a in bundle["arguments"]],
+        "evidence_decisions": manifest.get("evidence_decisions", []),
+    }

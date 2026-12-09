@@ -1,0 +1,61 @@
+"""Deterministic quantitative intelligence package (TASK 008)."""
+
+from backend.app.quant.forecast import (
+    FORECAST_METHOD_VERSION,
+    ForecastBlock,
+    build_deterministic_forecast,
+    evaluate_non_overlapping_blocks,
+)
+from backend.app.quant.ratios import (
+    DEFAULT_RATIO_QUANT,
+    build_calculation_claim,
+    compute_debt_to_equity,
+    compute_ebitda_margin,
+    compute_price_to_earnings,
+    compute_ratio,
+    compute_return_on_equity,
+    compute_yoy_growth,
+)
+from backend.app.quant.returns import (
+    AlignedPriceSeries,
+    PriceGapError,
+    QuantError,
+    ReturnSummary,
+    SPLIT_ADJUSTED_BASIS,
+    align_price_series,
+    compute_log_return,
+    compute_max_drawdown,
+    compute_return_summary,
+    compute_simple_return,
+    extract_trading_days,
+    require_finite_decimal,
+    require_positive_decimal,
+)
+
+__all__ = [
+    "AlignedPriceSeries",
+    "DEFAULT_RATIO_QUANT",
+    "FORECAST_METHOD_VERSION",
+    "ForecastBlock",
+    "PriceGapError",
+    "QuantError",
+    "ReturnSummary",
+    "SPLIT_ADJUSTED_BASIS",
+    "align_price_series",
+    "build_calculation_claim",
+    "build_deterministic_forecast",
+    "compute_debt_to_equity",
+    "compute_ebitda_margin",
+    "compute_log_return",
+    "compute_max_drawdown",
+    "compute_price_to_earnings",
+    "compute_ratio",
+    "compute_return_on_equity",
+    "compute_return_summary",
+    "compute_simple_return",
+    "compute_yoy_growth",
+    "evaluate_non_overlapping_blocks",
+    "extract_trading_days",
+    "require_finite_decimal",
+    "require_positive_decimal",
+]

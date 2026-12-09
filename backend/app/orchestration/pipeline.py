@@ -408,7 +408,7 @@ def execute_research_run(
                 extra={"as_of": as_of_dt.isoformat(), "policy_version": policy.policy_version},
             ),
             allowed_claims=admission.allowed_claims,
-            allowed_calc_ids=[c.claim_id for c in calc_claims] + allowed_forecast_ids,
+            allowed_calc_ids=[c.claim_id for c in calc_claims],
             allowed_forecast_ids=allowed_forecast_ids,
             missing_categories=admission.missing_categories,
             prompt_version="v1",

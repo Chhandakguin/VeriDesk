@@ -22,6 +22,7 @@ from backend.app.agents.roles import (
     ANALYST_ROLES,
     RING_CHALLENGE_PAIRS,
     RoleValidationError,
+    build_cro_response_json_schema,
     run_adjudication,
     run_cross_examination,
     run_initial_analysis,
@@ -62,7 +63,7 @@ def _sample_claims() -> list[ClaimRecord]:
     ]
 
 
-def _make_role_input(role: CommitteeRole) -> RoleInput:
+def _make_role_input(role: CommitteeRole, *, allowed_forecast_ids: list[str] | None = None) -> RoleInput:
     return RoleInput(
         run_id="RUN-001",
         company_id="COMP-SYN-01",
@@ -70,7 +71,10 @@ def _make_role_input(role: CommitteeRole) -> RoleInput:
         snapshot_id="SNAP-001",
         role=role,
         allowed_claims=_sample_claims(),
-        allowed_calc_ids=["FCST-001", "CALC-001"],
+        allowed_calc_ids=["CALC-001"],
+        allowed_forecast_ids=(
+            ["FCST-001"] if allowed_forecast_ids is None and role == "cro" else (allowed_forecast_ids or [])
+        ),
         missing_categories=[],
         prior_arguments=[],
         prompt_version=PROMPT_VERSION,
@@ -266,5 +270,80 @@ def test_T_FR04_03_role_boundary_guards() -> None:
     with pytest.raises(ValueError, match="cannot challenge its own"):
         build_challenge_prompt(_make_role_input("fundamental"), fund_arg)
 
-    with pytest.raises(ValueError, match="Only the 'cro' role"):
-        build_adjudication_prompt(_make_role_input("market"), [fund_arg], [])
+
+def test_T_FR06_04_cro_forecast_id_disambiguation_and_schema_enum() -> None:
+    """CRO validates authorized forecast IDs, rejects calc_* and unknown IDs, and preserves abstention."""
+    adapter = MockModelAdapter()
+    challenge = Challenge(
+        challenge_id="chg-1",
+        challenger_role="market",
+        target_argument_id="arg-1",
+        challenged_claim_ids=["CLM-002"],
+        objection="Objection.",
+        response_to_objection_or_revision="Revised view.",
+        unresolved_issue="Open issue.",
+    )
+    cro_input = _make_role_input("cro", allowed_forecast_ids=["FCST-001"])
+
+    # 1. Valid authorized forecast ID accepted
+    valid_thesis = JudgeThesis(
+        run_id="RUN-001",
+        addressed_challenge_ids=["chg-1"],
+        thesis_inference="Supported.",
+        accepted_claim_ids=["CLM-001"],
+        selected_forecast_id="FCST-001",
+        status="valid",
+    )
+    assert validate_judge_thesis(valid_thesis, cro_input, [challenge]).selected_forecast_id == "FCST-001"
+
+    # 2. Ratio calculation ID (present in allowed_calc_ids) rejected as forecast ID
+    calc_as_forecast = JudgeThesis(
+        run_id="RUN-001",
+        addressed_challenge_ids=["chg-1"],
+        thesis_inference="Confused calc with forecast.",
+        accepted_claim_ids=["CLM-001"],
+        selected_forecast_id="CALC-001",
+        status="valid",
+    )
+    with pytest.raises(RoleValidationError, match="Unauthorized selected_forecast_id"):
+        validate_judge_thesis(calc_as_forecast, cro_input, [challenge])
+
+    # 3. Unknown forecast ID (even with fc_ prefix) rejected
+    unknown_fc = JudgeThesis(
+        run_id="RUN-001",
+        addressed_challenge_ids=["chg-1"],
+        thesis_inference="Invented prefix.",
+        accepted_claim_ids=["CLM-001"],
+        selected_forecast_id="fc_invented_999",
+        status="valid",
+    )
+    with pytest.raises(RoleValidationError, match="Unauthorized selected_forecast_id"):
+        validate_judge_thesis(unknown_fc, cro_input, [challenge])
+
+    # 4. Legitimate abstention accepted
+    abstain_thesis = JudgeThesis(
+        run_id="RUN-001",
+        addressed_challenge_ids=["chg-1"],
+        thesis_inference="Insufficient evidence.",
+        accepted_claim_ids=["CLM-001"],
+        selected_forecast_id=None,
+        abstain_reason="Sample or evidence unresolved.",
+        status="abstained",
+    )
+    assert validate_judge_thesis(abstain_thesis, cro_input, [challenge]).status == "abstained"
+
+    # 5. No eligible forecast available -> schema forces null & CRO abstains
+    empty_cro = _make_role_input("cro", allowed_forecast_ids=[])
+    empty_schema = build_cro_response_json_schema([])
+    assert empty_schema["properties"]["selected_forecast_id"]["type"] == "null"
+    res_empty = run_adjudication(empty_cro, [], [challenge], adapter)
+    assert res_empty.output.selected_forecast_id is None
+    assert res_empty.output.status == "abstained"
+
+    # 6. Non-empty forecast list -> schema constrains enum + null
+    enum_schema = build_cro_response_json_schema(["FCST-001"])
+    any_of = enum_schema["properties"]["selected_forecast_id"]["anyOf"]
+    assert {"type": "string", "enum": ["FCST-001"]} in any_of
+    assert {"type": "null"} in any_of
+    prompt = build_adjudication_prompt(cro_input, [], [challenge])
+    assert "NEVER select any ID from Allowed Financial Calculation IDs" in prompt

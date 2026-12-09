@@ -76,6 +76,7 @@ class RoleInput(StrictModel):
     role: CommitteeRole
     allowed_claims: list[ClaimRecord]
     allowed_calc_ids: list[Identifier] = Field(default_factory=list)
+    allowed_forecast_ids: list[Identifier] = Field(default_factory=list)
     missing_categories: list[NonEmptyStr] = Field(default_factory=list)
     prior_arguments: list[AgentArgument] = Field(default_factory=list)
     prompt_version: NonEmptyStr

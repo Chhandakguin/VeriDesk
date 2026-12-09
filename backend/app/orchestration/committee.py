@@ -297,6 +297,7 @@ def _build_role_input(
         role=role,
         allowed_claims=verified_claims,
         allowed_calc_ids=list(request.allowed_calc_ids),
+        allowed_forecast_ids=list(request.allowed_forecast_ids) if role == "cro" else [],
         missing_categories=list(request.missing_categories),
         prior_arguments=prior_arguments,
         prompt_version=request.prompt_version,

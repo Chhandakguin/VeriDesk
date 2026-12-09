@@ -364,12 +364,13 @@ class GeminiModelAdapter:
         self,
         schema_cls: type[BaseModel],
         system_instruction: str | None,
+        json_schema_override: dict[str, Any] | None = None,
     ) -> types.GenerateContentConfig:
         """Build GenerateContentConfig omitting deprecated temperature/top_p/top_k."""
         kwargs: dict[str, Any] = {
             "max_output_tokens": self.max_output_tokens_per_call,
             "response_mime_type": "application/json",
-            "response_json_schema": schema_cls.model_json_schema(),
+            "response_json_schema": json_schema_override or schema_cls.model_json_schema(),
         }
         if system_instruction:
             kwargs["system_instruction"] = system_instruction
@@ -384,12 +385,13 @@ class GeminiModelAdapter:
         context: dict[str, Any] | None = None,
     ) -> ModelCallResult[T]:
         """Execute a structured-output call with at most 1 app-level retry."""
+        json_schema_override = (context or {}).get("json_schema_override")
         del context  # Live adapter never uses mock context shortcuts.
         self.budget.check_available()
 
         started = self._clock()
         deadline = started + self.per_call_deadline_s
-        config = self._build_config(schema_cls, system_instruction)
+        config = self._build_config(schema_cls, system_instruction, json_schema_override=json_schema_override)
         last_error: ModelAdapterError | None = None
         attempts = 0
 
@@ -569,10 +571,9 @@ def _default_mock_payload(schema_cls: type[T], context: dict[str, Any] | None) -
         challenges = ctx.get("challenges") or []
         run_id = getattr(role_input, "run_id", "run-mock-001")
         allowed_ids = [c.claim_id for c in getattr(role_input, "allowed_claims", [])]
-        calc_ids = list(getattr(role_input, "allowed_calc_ids", []))
+        forecast_ids = list(getattr(role_input, "allowed_forecast_ids", []))
         challenge_ids = [getattr(ch, "challenge_id", "") for ch in challenges if getattr(ch, "challenge_id", "")]
-        forecast_candidates = [cid for cid in calc_ids if cid.lower().startswith("fc") or "forecast" in cid.lower()]
-        selected_forecast_id = forecast_candidates[0] if forecast_candidates else None
+        selected_forecast_id = forecast_ids[0] if forecast_ids else None
         abstain_reason = None if selected_forecast_id else "No validated forecast candidate available."
         payload = {
             "run_id": run_id,

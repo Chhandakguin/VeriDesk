@@ -176,6 +176,7 @@ def test_T_NFR09_05_invalid_model_output_and_retry_exhaustion_yields_partial(tmp
     bundle = repo.get_run_bundle("run_bad_model", session_id=session_id)
     if bundle["portfolio"] is not None:
         assert bundle["portfolio"].positions == []
+        assert bundle["portfolio"].risk_state == "vetoed"
 
 
 def test_T_E01_04_db_failure_before_commit_marks_failed_with_no_partial_commit(tmp_path: Path) -> None:

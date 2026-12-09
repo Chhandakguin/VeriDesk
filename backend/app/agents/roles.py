@@ -179,13 +179,31 @@ def validate_judge_thesis(
         )
 
     if thesis.selected_forecast_id is not None:
-        allowed_calcs = _allowed_calc_ids(role_input)
-        if thesis.selected_forecast_id not in allowed_calcs:
+        allowed_forecasts = set(role_input.allowed_forecast_ids)
+        if thesis.selected_forecast_id not in allowed_forecasts:
             raise RoleValidationError(
                 f"Unauthorized selected_forecast_id '{thesis.selected_forecast_id}'."
             )
 
     return thesis
+
+
+def build_cro_response_json_schema(allowed_forecast_ids: list[str]) -> dict[str, Any]:
+    """Build JudgeThesis JSON schema constraining selected_forecast_id to authorized IDs or null."""
+    schema = JudgeThesis.model_json_schema()
+    props = schema.get("properties", {})
+    if "selected_forecast_id" in props:
+        if allowed_forecast_ids:
+            props["selected_forecast_id"] = {
+                "anyOf": [
+                    {"type": "string", "enum": list(allowed_forecast_ids)},
+                    {"type": "null"},
+                ],
+                "default": None,
+            }
+        else:
+            props["selected_forecast_id"] = {"type": "null", "default": None}
+    return schema
 
 
 def _to_execution_result(
@@ -275,6 +293,7 @@ def run_adjudication(
 
     prompt = build_adjudication_prompt(role_input, prior_arguments, challenges)
     system_instruction = get_role_system_instruction("cro")
+    cro_schema = build_cro_response_json_schema(role_input.allowed_forecast_ids)
     call_result = adapter.generate_structured(
         prompt=prompt,
         schema_cls=JudgeThesis,
@@ -283,6 +302,7 @@ def run_adjudication(
             "role_input": role_input,
             "prior_arguments": prior_arguments,
             "challenges": challenges,
+            "json_schema_override": cro_schema,
         },
     )
     validated = validate_judge_thesis(call_result.parsed, role_input, challenges)

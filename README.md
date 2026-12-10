@@ -3,7 +3,17 @@
 **PromptWaves 2026 · Final submission · Signal in the noise**
 **Public demo:** [veridesk.onrender.com](https://veridesk.onrender.com) · [System readiness](https://veridesk.onrender.com/api/v1/readiness)
 
-**Current public configuration:** fictional data (`DATA_MODE=fixture`), simulated AI (`MODEL_MODE=mock`), real-market execution disabled (`ALLOW_REAL_MODE=false`). Earlier live Gemini fixture runs completed successfully during development; three public live attempts returned partial results with repeated HTTP 503 errors, so the public demonstration temporarily uses simulated committee responses. Deterministic evidence, forecast, risk and replay logic still executes. Judge access requires the demo passcode, to be shared separately through an appropriate submission channel.
+**Current public configuration:** fictional data (`DATA_MODE=fixture`), simulated AI (`MODEL_MODE=mock`), real-market execution disabled (`ALLOW_REAL_MODE=false`). Earlier live Gemini fixture runs completed successfully during development; three public live attempts returned partial results with repeated HTTP 503 errors, so the public demonstration temporarily uses simulated committee responses. Deterministic evidence, forecast, risk and replay logic still executes.
+
+## Live Demo — Guest Access
+
+- **Website:** [Open VeriDesk](https://veridesk.onrender.com/)
+- **Guest access code:** veridesk@1234
+- **Video walkthrough:** [Watch the official demonstration](https://youtu.be/TqKhQHmYbXw)
+
+No installation, registration or API key required. Select **Start researching**, enter the guest code, choose **VSE_FICT — Vanguard Synthetic Engineering Ltd**, and run research. Explore the AI committee, evidence centre, paper portfolio and Market Shock Laboratory.
+
+The public demo uses fictional data and simulated AI. Allow for an initial cold start on free-tier hosting. This guest code is intended for public demonstration access only; infrastructure secrets remain private.
 
 > **Core Philosophy:** *Don't just build intelligent agents. Build an intelligent institution that doesn't blindly trust its own agents.*
 
@@ -101,7 +111,7 @@ Configure server-side only in `.env` (local) or the Render Dashboard (production
 | `ALLOW_REAL_MODE` | Deployment gate for real-market mode (`true` or `false`) | `true` | `false` |
 | `MODEL_MODE` | AI execution mode (`mock` or `live`) | `mock` | `mock` (current public fallback) |
 | `DATABASE_PATH` | SQLite database file path | `promptwaves.db` | `/tmp/veridesk.db` |
-| `DEMO_PASSCODE` | Server-held passcode for `POST /api/v1/sessions` | `change_me_local_demo_passcode` | Set privately in Render Dashboard |
+| `DEMO_PASSCODE` | Dedicated guest passcode for `POST /api/v1/sessions` | `change_me_local_demo_passcode` | Configured in Render; public guest code listed above |
 | `SESSION_SECRET` | Secret for hashing `pw_session` cookies | `change_me_random_hex_secret` | Set privately in Render Dashboard |
 | `SECURE_COOKIES` | Enforce `Secure` attribute on session cookies | *(auto)* | `true` |
 | `TRUSTED_ORIGINS` | JSON array of allowed HTTPS origins (never `*`) | `[]` | `["https://veridesk.onrender.com"]` |

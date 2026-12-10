@@ -130,3 +130,20 @@ def hash_shock_payload(
         "source_hint": source_hint.strip() if source_hint is not None else None,
     }
     return canonical_hash(payload)
+
+
+def semantic_forecast(forecast: Any) -> dict[str, Any] | None:
+    """Numerical event contract, excluding per-run identity and prose references."""
+    if forecast is None:
+        return None
+    return forecast.model_dump(mode="json", exclude={"forecast_id", "run_id", "committed_at", "rationale_ids"})
+
+
+def semantic_portfolio(portfolio: Any) -> dict[str, Any] | None:
+    """Actual numerical allocation/risk/stress, independent of version identifiers."""
+    if portfolio is None:
+        return None
+    data = portfolio.model_dump(mode="json", exclude={"portfolio_id", "run_id", "prior_portfolio_id", "valuation_at"})
+    for pos in data["positions"]:
+        pos.pop("portfolio_id", None)
+    return data

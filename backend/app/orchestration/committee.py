@@ -18,6 +18,8 @@ Enforces:
 
 from __future__ import annotations
 
+import hashlib
+
 from datetime import date
 from decimal import Decimal
 import time
@@ -630,6 +632,8 @@ def run_research_committee(
             ),
         )
         if arg is not None:
+            suffix = hashlib.sha256(f"{request.run_id}:{role}:initial".encode()).hexdigest()[:16]
+            arg = arg.model_copy(update={"argument_id": f"arg-{suffix}"})
             initial_arguments[role] = arg
 
     # Round 2: 3 ring challenges (only if all 3 Round 1 arguments are valid).
@@ -659,6 +663,8 @@ def run_research_committee(
             )
             if ch is None:
                 break
+            suffix = hashlib.sha256(f"{request.run_id}:{challenger_role}:challenge".encode()).hexdigest()[:16]
+            ch = ch.model_copy(update={"challenge_id": f"chg-{suffix}"})
             challenges.append(ch)
 
     # Round 3: 1 CRO adjudication call (only if all 3 Round 1 + 3 Round 2 succeeded).

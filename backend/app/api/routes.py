@@ -19,8 +19,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import Field
 
 from backend.app.config import Settings
+from backend.app.compliance.shocks import inspect_shock
+from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
-from backend.app.orchestration.worker import BoundedRunWorker, QueuedJob, QueueFullError
+from backend.app.orchestration.worker import BoundedRunWorker, QueuedJob, QueueFullError, MAX_PENDING_RUNS
 from backend.app.policy import InstitutionalPolicy
 from backend.app.records.db import connect
 from backend.app.records.hashing import canonical_hash
@@ -33,7 +35,7 @@ from backend.app.records.repository import (
 from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ResearchRun
-from backend.app.sources.import_csv import load_fixture_bundle
+from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
 
 SESSION_COOKIE_NAME = "pw_session"
 DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
@@ -68,6 +70,17 @@ class CreateRunResponse(StrictModel):
 
     run_id: Identifier
     status: str
+    status_url: str
+
+
+class CreateShockRequest(StrictModel):
+    text: NonEmptyStr = Field(min_length=1, max_length=12000)
+    source_hint: str | None = Field(default=None, max_length=512)
+    mode: Literal["controlled", "current"] = "controlled"
+
+class CreateShockResponse(StrictModel):
+    shock_id: Identifier
+    run_id: Identifier
     status_url: str
 
 
@@ -279,6 +292,11 @@ def create_run(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     session: dict[str, Any] = Depends(_require_session),
 ) -> CreateRunResponse:
+    with _get_state(request).submission_lock:
+        return _create_run(payload, request, idempotency_key, session)
+
+
+def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse:
     """Create and enqueue a bounded research run with Idempotency-Key and session isolation."""
     _check_same_origin(request)
     if not idempotency_key or not idempotency_key.strip():
@@ -354,7 +372,7 @@ def create_run(
         model_mode=effective_model_mode,
         status="queued",
         stage="queued",
-        model_id=settings.gemini_model or "mock-deterministic-v1",
+        model_id=settings.gemini_model if effective_model_mode == "live" else "mock-deterministic-v1",
         prompt_version="v1",
         policy_hash=InstitutionalPolicy().policy_hash,
         snapshot_hash="0" * 64,
@@ -402,6 +420,91 @@ def _get_scoped_bundle(request: Request, run_id: str, session_id: str) -> dict[s
         return state.repo.get_run_bundle(run_id, session_id=session_id)
     except (RecordNotFoundError, SessionIsolationError) as exc:
         raise _api_error(404, code="run_not_found", message="Research run not found.") from exc
+
+
+@router.post("/runs/{run_id}/shocks", status_code=202, response_model=CreateShockResponse)
+def create_shock(
+    run_id: str, payload: CreateShockRequest, request: Request,
+    idempotency_key: Identifier | None = Header(default=None, alias="Idempotency-Key"),
+    session: dict[str, Any] = Depends(_require_session),
+) -> CreateShockResponse:
+    """Submit untrusted text for a counterfactual child; no user trust override."""
+    _check_same_origin(request)
+    if not idempotency_key:
+        raise _api_error(400, code="missing_idempotency_key", message="Idempotency-Key header is required.")
+    if payload.mode != "controlled":
+        raise _api_error(400, code="unsupported_shock_mode", message="P0 supports controlled replay only.")
+    state = _get_state(request)
+    sid = session["session_id"]
+    with state.submission_lock:
+        parent = _get_scoped_bundle(request, run_id, sid)
+        body_hash = canonical_hash({"parent_id": run_id, **payload.model_dump()}, exclude_keys=frozenset())
+        with connect(state.db_path) as conn:
+            existing = conn.execute("SELECT run_id, manifest_json FROM runs WHERE session_id = ? AND idempotency_key = ?",
+                                    (sid, idempotency_key)).fetchone()
+        if existing:
+            manifest = json.loads(existing["manifest_json"] or "{}")
+            if manifest.get("request_body_hash") != body_hash or "shock_id" not in manifest:
+                raise _api_error(409, code="idempotency_conflict", message="Idempotency-Key reused with different request body.")
+            return CreateShockResponse(shock_id=manifest["shock_id"], run_id=existing["run_id"], status_url=f"/api/v1/runs/{existing['run_id']}")
+        pr = parent["run"]
+        frozen = state.repo.get_replay_inputs(run_id, session_id=sid)
+        if pr.status != "completed" or not frozen or not parent["portfolio"] or not parent["forecasts"]:
+            raise _api_error(409, code="parent_not_replayable", message="Parent requires a completed decision and frozen replay inputs.")
+        if frozen["policy_hash"] != InstitutionalPolicy().policy_hash or pr.prompt_version != "v1":
+            raise _api_error(409, code="replay_version_mismatch", message="Parent policy or prompt version cannot be replayed by this runtime.")
+        if pr.model_mode == "live" and (pr.model_id != state.settings.gemini_model or not state.settings.gemini_api_key.get_secret_value().strip()):
+            raise _api_error(503, code="replay_model_unavailable", message="Parent live model configuration is unavailable.")
+        if not state.rate_limiter.check_and_record(sid):
+            raise _api_error(429, code="rate_limit_exceeded", message="Too many run creation requests.", retryable=True)
+        if any(r.status in ("queued", "running") for r in state.repo.list_runs(sid)):
+            raise _api_error(429, code="session_active_run_limit", message="Only one active run per session is permitted.", retryable=True)
+        if state.worker.pending_count() >= MAX_PENDING_RUNS:
+            raise _api_error(429, code="queue_full", message="Research queue is full.", retryable=True)
+        if pr.model_mode == "live":
+            try:
+                state.budget_gate.check_and_reserve_run(planned_calls=8, estimated_input_tokens=20_000)
+            except BudgetExhaustedError as exc:
+                raise _api_error(429, code=exc.code, message=exc.message, retryable=True) from exc
+        child_id, shock_id = f"run_{uuid.uuid4().hex[:12]}", f"shock_{uuid.uuid4().hex[:12]}"
+        submission = inspect_shock(payload.text, payload.source_hint, FixtureBundle.model_validate(frozen["bundle"]), pr.company_ids[0])
+        # A repeated exact hash remains excluded even across successive child replays.
+        previous = (parent.get("manifest") or {}).get("shock_submission")
+        if previous and previous["content_hash"] == submission["content_hash"]:
+            submission["duplicate_of"] = (parent.get("manifest") or {}).get("shock_id")
+            submission["reasons"].append("duplicate_not_independent_corroboration")
+        child = pr.model_copy(update={
+            "run_id": child_id, "parent_id": run_id, "status": "queued", "stage": "queued",
+            "created_at": datetime.now(timezone.utc), "completed_at": None, "error": None,
+            "idempotency_key": idempotency_key,
+            "snapshot_hash": "0" * 64, "feature_hash": "0" * 64, "portfolio_input_hash": "0" * 64,
+        })
+        state.repo.create_run(child, manifest={"request_body_hash": body_hash, "shock_id": shock_id,
+                                              "shock_submission": submission, "pipeline_stage": "queued",
+                                              "counterfactual": True, "reference_as_of": frozen["as_of"],
+                                              "data_mode": pr.data_mode, "model_mode": pr.model_mode,
+                                              "is_synthetic": True, "fixture_label": "FICTIONAL_FIXTURE"})
+        try:
+            state.worker.enqueue(QueuedJob(
+                run_id=child_id, session_id=sid, company_id=pr.company_ids[0],
+                as_of=datetime.fromisoformat(frozen["as_of"]), data_mode=pr.data_mode, model_mode=pr.model_mode,
+                adapter_override=getattr(state, "adapter_override", None),
+            ))
+        except QueueFullError as exc:
+            state.repo.update_run_stage(run_id=child_id, session_id=sid, stage="failed", status="failed",
+                                        stage_status="failed", sanitized_message="Research queue is full.")
+            raise _api_error(429, code="queue_full", message="Research queue is full.", retryable=True) from exc
+        return CreateShockResponse(shock_id=shock_id, run_id=child_id, status_url=f"/api/v1/runs/{child_id}")
+
+
+@router.get("/runs/{run_id}/comparison")
+def get_comparison(run_id: str, request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
+    """The path identifies the child, avoiding ambiguous selection among siblings."""
+    child = _get_scoped_bundle(request, run_id, session["session_id"])
+    if not child["run"].parent_id:
+        raise _api_error(409, code="comparison_requires_child", message="Comparison requires a child run ID.")
+    parent = _get_scoped_bundle(request, child["run"].parent_id, session["session_id"])
+    return compare_bundles(parent, child)
 
 
 @router.get("/runs/{run_id}")

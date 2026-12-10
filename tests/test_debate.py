@@ -133,17 +133,17 @@ def test_T_FR04_06_round1_isolated_and_round2_ring_challenges_actual_targets() -
     assert result.outcome == "complete"
     assert round1_prior_counts == {"fundamental": 0, "market": 0, "quantitative": 0}
     assert round2_targets == [
-        ("fundamental", "market", "arg-market-round1"),
-        ("market", "quantitative", "arg-quantitative-round1"),
-        ("quantitative", "fundamental", "arg-fundamental-round1"),
+        ("fundamental", "market", result.initial_arguments["market"].argument_id),
+        ("market", "quantitative", result.initial_arguments["quantitative"].argument_id),
+        ("quantitative", "fundamental", result.initial_arguments["fundamental"].argument_id),
     ]
+    assert len({a.argument_id for a in result.initial_arguments.values()}) == 3
     assert round3_challenge_count["count"] == 3
     assert result.judge_thesis is not None
     assert set(result.judge_thesis.addressed_challenge_ids) == {
-        "chg-fundamental-vs-market",
-        "chg-market-vs-quantitative",
-        "chg-quantitative-vs-fundamental",
+        ch.challenge_id for ch in result.challenges
     }
+    assert len({ch.challenge_id for ch in result.challenges}) == 3
     assert result.judge_thesis.remaining_disagreement == [
         "Preserved supplier concentration vs quant edge."
     ]

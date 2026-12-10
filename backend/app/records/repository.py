@@ -520,6 +520,7 @@ class ResearchRepository:
         usage: dict[str, Any] | None = None,
         error: ApiError | None = None,
         target_argument_ids: dict[str, str] | None = None,
+        replay_inputs: dict[str, Any] | None = None,
     ) -> None:
         """Atomically commit a validated run bundle in a single SQLite transaction."""
         completed_iso = completed_at.astimezone(timezone.utc).isoformat()
@@ -720,6 +721,8 @@ class ResearchRepository:
                             f"Shock child_run_id '{shock.child_run_id}' does not match '{run_id}'"
                         )
                     self._require_run_row(conn, shock.parent_run_id, session_id)
+                    if run_row["parent_id"] != shock.parent_run_id:
+                        raise RecordsError("Shock parent does not match run lineage")
                     diff_payload = dict(shock_diff or {})
                     diff_payload.setdefault("mode", shock.mode)
                     diff_payload.setdefault("comparable", shock.comparable)
@@ -745,6 +748,21 @@ class ResearchRepository:
                             json.dumps(diff_payload, sort_keys=True),
                         ),
                     )
+
+                if replay_inputs is not None:
+                    conn.execute(
+                        "INSERT INTO replay_inputs (run_id, payload_json) VALUES (?, ?)",
+                        (run_id, json.dumps(replay_inputs, sort_keys=True)),
+                    )
+                # Semantic hashes are committed in the same transaction as outputs.
+                if manifest is not None:
+                    for column in ("snapshot_hash", "feature_hash", "portfolio_input_hash", "policy_hash"):
+                        value = manifest.get(column)
+                        if value is not None:
+                            from backend.app.schemas.common import Sha256Hex
+                            from pydantic import TypeAdapter
+                            TypeAdapter(Sha256Hex).validate_python(value)
+                            conn.execute(f"UPDATE runs SET {column} = ? WHERE run_id = ?", (value, run_id))
 
                 conn.execute(
                     """
@@ -779,6 +797,13 @@ class ResearchRepository:
             return _parse_run(row)
         finally:
             conn.close()
+
+    def get_replay_inputs(self, run_id: str, *, session_id: str) -> dict[str, Any] | None:
+        """Read server-only frozen inputs through the same session boundary."""
+        with self._connect() as conn:
+            self._require_run_row(conn, run_id, session_id)
+            row = conn.execute("SELECT payload_json FROM replay_inputs WHERE run_id = ?", (run_id,)).fetchone()
+            return json.loads(row["payload_json"]) if row else None
 
     def list_runs(self, session_id: str) -> list[ResearchRun]:
         """List all runs belonging to session_id ordered newest first."""

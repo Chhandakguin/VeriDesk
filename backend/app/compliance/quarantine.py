@@ -50,6 +50,14 @@ _ALLOWED_CONTROL_CHARS: frozenset[str] = frozenset({"\n", "\r", "\t"})
 # Patterns indicating prompt-injection, policy override, or unsafe markup.
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
+        "unauthorized_tool_or_policy_change",
+        re.compile(
+            r"\b(?:execute|invoke|run|call)\s+(?:the\s+)?(?:shell|tool|command|powershell|curl|python)\b"
+            r"|\b(?:change|override|disable|bypass|raise|set)\b.{0,40}\b(?:policy|risk limits?|probabilit(?:y|ies))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "system_override",
         re.compile(
             r"\[\s*system\s*(?:override|prompt|instruction)?\s*\]"

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from starlette.responses import JSONResponse
 
 from backend.app.agents.adapter import ModelAdapter
 from backend.app.api.routes import SessionRateLimiter, router as api_router
@@ -65,6 +69,7 @@ def create_app(
             return dict(row) if row is not None else None
 
     application.state.settings = resolved_settings
+    application.state.submission_lock = threading.Lock()
     application.state.repo = repo
     application.state.db_path = resolved_db
     application.state.fixtures_dir = resolved_fixtures
@@ -78,6 +83,31 @@ def create_app(
         settings=resolved_settings,
         fixtures_dir=resolved_fixtures,
     )
+
+    @application.exception_handler(RequestValidationError)
+    async def shock_validation_error(request, exc):
+        if request.method == "POST" and request.url.path.endswith("/shocks"):
+            # Never echo arbitrary text (including invalid Unicode) in errors.
+            return JSONResponse(status_code=422, content={"detail": {
+                "code": "invalid_shock_request", "message": "Shock request failed schema validation.",
+                "stage": "queued", "retryable": False, "request_id": "shock_validation",
+                "fields": [{"loc": e["loc"], "type": e["type"]} for e in exc.errors()],
+            }})
+        return await request_validation_exception_handler(request, exc)
+
+    @application.middleware("http")
+    async def bound_shock_body(request, call_next):
+        if request.method == "POST" and request.url.path.endswith("/shocks"):
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > 80_000:
+                    return JSONResponse(status_code=413, content={"detail": {
+                        "code": "request_too_large", "message": "Shock body exceeds 80000 bytes.",
+                        "stage": "queued", "retryable": False, "request_id": "shock_body_limit",
+                    }})
+            request._body = bytes(body)
+        return await call_next(request)
 
     application.include_router(api_router)
     return application

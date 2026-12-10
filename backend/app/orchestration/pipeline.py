@@ -12,6 +12,7 @@ from backend.app.agents.adapter import GeminiModelAdapter, MockModelAdapter, Mod
 from backend.app.compliance.admission import AdmissionResult, RawEvidenceCandidate, admit
 from backend.app.config import Settings
 from backend.app.orchestration.committee import CommitteeRequest, CommitteeResult, run_research_committee
+from backend.app.orchestration.shocks import compare_bundles, numerical_inputs, risk_input_hash
 from backend.app.policy import InstitutionalPolicy
 from backend.app.quant.forecast import build_deterministic_forecast
 from backend.app.quant.ratios import (
@@ -23,13 +24,13 @@ from backend.app.quant.ratios import (
 )
 from backend.app.quant.returns import align_price_series, compute_return_summary
 from backend.app.records.db import connect, transaction
-from backend.app.records.hashing import canonical_hash, hash_features, hash_portfolio_inputs, hash_snapshot
+from backend.app.records.hashing import canonical_hash
 from backend.app.records.repository import ResearchRepository
 from backend.app.risk.engine import CompanyRiskInput, RiskEvaluationResult, evaluate_portfolio
 from backend.app.schemas.evidence import ClaimRecord, EvidenceRecord
 from backend.app.schemas.forecast import Forecast
 from backend.app.schemas.risk import DataMode, ModelMode
-from backend.app.schemas.runs import ApiError
+from backend.app.schemas.runs import ApiError, ShockEvent
 from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
 from backend.app.sources.registry import SourceRightsRegister, get_default_register
 
@@ -268,6 +269,8 @@ def execute_research_run(
     """Execute the full end-to-end research pipeline and commit atomically."""
     as_of_dt = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=timezone.utc)
     active_register = register or _build_fixture_register()
+    parent = None
+    frozen = None
 
     def _stage(stage: str, status: str, stage_status: str, msg: str) -> None:
         repo.update_run_stage(
@@ -280,12 +283,23 @@ def execute_research_run(
         )
 
     try:
+        intent = repo.get_run_bundle(run_id, session_id=session_id)
+        intent_manifest = intent.get("manifest") or {}
+        if intent["run"].parent_id:
+            parent = repo.get_run_bundle(intent["run"].parent_id, session_id=session_id)
+            frozen = repo.get_replay_inputs(parent["run"].run_id, session_id=session_id)
         # 1. Ingesting
         _stage("compliance", "running", "started", "ingesting: loading authorized point-in-time sources")
         if data_mode != "fixture":
             raise ValueError("Real-data adapters are disabled until source permissions are cleared.")
         active_register.require_operations_permitted("fictional_fixture", ("retrieval",))
-        bundle = load_fixture_bundle(fixtures_dir, register=active_register, as_of=as_of_dt)
+        active_register.require_operations_permitted("fictional_fixture", ("storage", "model_transfer", "derived_output"))
+        if parent is not None:
+            if frozen is None or frozen["policy_hash"] != policy.policy_hash or frozen["as_of"] != as_of_dt.isoformat():
+                raise ValueError("Frozen replay inputs or policy do not match controlled replay.")
+            bundle = FixtureBundle.model_validate(frozen["bundle"])
+        else:
+            bundle = load_fixture_bundle(fixtures_dir, register=active_register, as_of=as_of_dt)
         company_meta = next((c for c in bundle.companies.companies if c.company_id == company_id), None)
         if company_meta is None:
             raise ValueError(f"Unknown company_id '{company_id}' for data_mode='{data_mode}'.")
@@ -388,6 +402,15 @@ def execute_research_run(
         )
         for c_claim in calc_claims:
             repo.save_claim(c_claim, evidence_ids=[])
+        snapshot_hash, feature_hash = numerical_inputs(
+            bundle, admission.allowed_claims, calc_claims, forecast, quant_summary,
+            company_id, as_of_dt, policy,
+        )
+        if parent is not None and (
+            snapshot_hash != parent["manifest"].get("snapshot_hash")
+            or feature_hash != parent["manifest"].get("feature_hash")
+        ):
+            raise ValueError("Controlled replay inputs changed during revalidation; no fresh allocation.")
         _stage("quant", "running", "completed", f"quant: forecast status={forecast.status}, n={forecast.n}")
 
         # 4. Committee (analyzing -> challenging -> adjudicating -> validating)
@@ -402,11 +425,7 @@ def execute_research_run(
             run_id=run_id,
             company_id=company_id,
             as_of=as_of_dt.date(),
-            snapshot_id=hash_snapshot(
-                claim_ids=[c.claim_id for c in admission.allowed_claims],
-                price_ids=[b.evidence_id for b in bundle.prices.bars if b.instrument_id == company_id],
-                extra={"as_of": as_of_dt.isoformat(), "policy_version": policy.policy_version},
-            ),
+            snapshot_id=snapshot_hash,
             allowed_claims=admission.allowed_claims,
             allowed_calc_ids=[c.claim_id for c in calc_claims],
             allowed_forecast_ids=allowed_forecast_ids,
@@ -453,6 +472,23 @@ def execute_research_run(
             judge_abstained=cro_abstained,
             judge_thesis=committee_res.judge_thesis,
         )
+        judge_gate_disagreement = None
+        if parent is not None:
+            # Controlled replay uses the original eligibility gate, never stochastic prose.
+            previous_input = CompanyRiskInput.model_validate(frozen["risk_input"])
+            judge_gate_disagreement = cro_abstained != previous_input.judge_abstained
+            old_thesis = previous_input.judge_thesis
+            preserved_thesis = old_thesis.model_copy(update={
+                "run_id": run_id,
+                "selected_forecast_id": forecast.forecast_id if old_thesis.selected_forecast_id else None,
+            }) if old_thesis else None
+            risk_input = risk_input.model_copy(update={
+                "judge_abstained": previous_input.judge_abstained,
+                "judge_thesis": preserved_thesis,
+            })
+        portfolio_input_hash = risk_input_hash(risk_input, policy, as_of_dt)
+        if parent is not None and portfolio_input_hash != parent["manifest"].get("portfolio_input_hash"):
+            raise ValueError("Controlled risk inputs changed; no fresh allocation.")
         risk_result: RiskEvaluationResult = evaluate_portfolio(
             portfolio_id=_new_id("pf"),
             run_id=run_id,
@@ -486,6 +522,7 @@ def execute_research_run(
             if d.claim_id is not None
         ]
         manifest = {
+            **intent_manifest,
             "pipeline_stage": terminal_status if terminal_status != "completed" else committee_res.outcome,
             "outcome": committee_res.outcome,
             "data_mode": data_mode,
@@ -509,12 +546,22 @@ def execute_research_run(
             "committee_retries_used": committee_res.retries_used,
             "committee_errors": [e.model_dump(mode="json") for e in committee_res.errors],
             "challenges": [c.model_dump(mode="json") for c in committee_res.challenges],
-            "snapshot_hash": committee_req.snapshot_id,
-            "feature_hash": hash_features(quant_summary),
-            "portfolio_input_hash": hash_portfolio_inputs(
-                company_ids=[company_id],
-                policy_hash=policy.policy_hash,
-            ),
+            "snapshot_hash": snapshot_hash,
+            "feature_hash": feature_hash,
+            "portfolio_input_hash": portfolio_input_hash,
+            "policy_hash": policy.policy_hash,
+            "policy_version": policy.policy_version,
+            "reference_as_of": as_of_dt.isoformat(),
+            "counterfactual": parent is not None,
+            "judge_gate_disagreement": judge_gate_disagreement,
+            "risk_eligibility": {"eligible_company_ids": risk_result.eligible_company_ids,
+                                 "rejected_reasons": risk_result.rejected_reasons,
+                                 "veto_reasons": risk_result.veto_reasons},
+        }
+        replay_inputs = {
+            "bundle": bundle.model_dump(mode="json"), "as_of": as_of_dt.isoformat(),
+            "policy_hash": policy.policy_hash, "policy": policy.model_dump(mode="json"),
+            "risk_input": risk_input.model_dump(mode="json"),
         }
         usage = {
             "model_mode": model_mode,
@@ -536,6 +583,22 @@ def execute_research_run(
             else None
         )
 
+        shock = None
+        comparison = None
+        if parent is not None:
+            submission = intent_manifest["shock_submission"]
+            comparison = compare_bundles(parent, {
+                "run": intent["run"].model_copy(update={"status": terminal_status, "error": api_error}),
+                "manifest": manifest, "usage": usage, "run_claims": run_claims,
+                "forecasts": [forecast], "portfolio": risk_result.snapshot,
+                "arguments": all_arguments, "thesis": committee_res.judge_thesis,
+            })
+            shock = ShockEvent(
+                shock_id=intent_manifest["shock_id"], session_id=session_id,
+                parent_run_id=parent["run"].run_id, child_run_id=run_id,
+                item_hash=submission["item_hash"], permitted_payload="Raw submitted text withheld; see hash and compliance decision.",
+                source_hint=None, classification=submission["classification"], comparable=comparison["comparable"],
+            )
         repo.commit_validated_bundle(
             session_id=session_id,
             run_id=run_id,
@@ -556,6 +619,10 @@ def execute_research_run(
             usage=usage,
             error=api_error,
             target_argument_ids=target_arg_ids,
+            replay_inputs=replay_inputs,
+            shock=shock,
+            shock_diff=comparison,
+            verification_attempts=(intent_manifest.get("shock_submission") or {}).get("verification_attempts"),
         )
         return {
             "run_id": run_id,

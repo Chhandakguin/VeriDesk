@@ -1,10 +1,8 @@
 /**
- * VeriDesk Centralized API Client (TASK 015A)
+ * VeriDesk Centralized API Client (TASK 024A — Preserved FastAPI Contracts)
  *
  * Uses same-origin relative URLs (/api/v1/*) and browser-managed HttpOnly session cookies
- * (`credentials: 'same-origin'`). Never stores credentials or secrets in localStorage.
- *
- * Market Shock functions are isolated in the TASK 014 adapter boundary at the bottom.
+ * (`credentials: 'same-origin'`). Never stores credentials or secrets in browser storage.
  */
 
 const API_BASE = '/api/v1';
@@ -23,7 +21,11 @@ export class ApiError extends Error {
     const arrayMsg = Array.isArray(payload?.detail)
       ? payload.detail.map((d) => d.msg || d.type || 'Validation error').join('; ')
       : null;
-    const message = src.message || arrayMsg || (typeof payload?.detail === 'string' ? payload.detail : null) || `HTTP ${status} request failed`;
+    const message =
+      src.message ||
+      arrayMsg ||
+      (typeof payload?.detail === 'string' ? payload.detail : null) ||
+      `HTTP ${status} request failed`;
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -78,7 +80,7 @@ async function requestJson(path, options = {}) {
   return data;
 }
 
-/* ── Core Implemented P0 Endpoints (Commit 738f0db / specs/API.md) ────────── */
+/* ── Core FastAPI Endpoints (specs/API.md) ────────────────────────────────── */
 
 export function getHealth(signal) {
   return requestJson('/health', { signal });
@@ -147,11 +149,7 @@ export function getRunExport(runId, signal) {
   return requestJson(`/runs/${encodeURIComponent(runId)}/export`, { signal });
 }
 
-/* ── MARKET SHOCK ADAPTER BOUNDARY (TASK 014 — Independent Backend Track) ───
- * Isolated adapter functions for POST /runs/{parent_id}/shocks and
- * GET /runs/{child_id}/comparison. Do NOT assume response sub-schemas are
- * finalized; callers handle 404/409/501/unavailable states explicitly.
- */
+/* ── Market Shock Endpoints (TASK 014) ────────────────────────────────────── */
 
 export const shockAdapter = {
   /**

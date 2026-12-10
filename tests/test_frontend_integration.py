@@ -19,6 +19,7 @@ def _make_client(tmp_path: Path) -> TestClient:
         data_mode="fixture",
         model_mode="mock",
         gemini_model="mock-v1",
+        demo_passcode="promptwaves-demo",
     )
     app = create_app(
         settings=settings,
@@ -42,23 +43,33 @@ def _poll_until_terminal(client: TestClient, run_id: str, timeout_s: float = 15.
 
 def test_static_frontend_and_assets_served(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
+        for page in ("/", "/research.html", "/market-lab.html", "/methodology.html", "/about.html"):
+            r = client.get(page)
+            assert r.status_code == 200, f"Page {page} failed with {r.status_code}"
+            assert "text/html" in r.headers["content-type"]
+            assert "VeriDesk" in r.text
+
         root = client.get("/")
-        assert root.status_code == 200
-        assert "text/html" in root.headers["content-type"]
-        assert "VeriDesk" in root.text
         assert "Intelligence," in root.text
-        assert "Educational research. Paper simulation only." in root.text
-        assert "System Information" in root.text
-        assert "disclosure-strip" not in root.text
+
+        base_css = client.get("/css/base.css")
+        assert base_css.status_code == 200
+        assert "[hidden]" in base_css.text and "display: none !important" in base_css.text
 
         for asset in (
             "/css/tokens.css",
-            "/css/styles.css",
+            "/css/base.css",
+            "/css/layout.css",
+            "/css/home.css",
+            "/css/research.css",
+            "/css/market-lab.css",
             "/css/responsive.css",
             "/js/api.js",
             "/js/state.js",
+            "/js/shared.js",
             "/js/render.js",
-            "/js/app.js",
+            "/js/research.js",
+            "/js/market-lab.js",
         ):
             r = client.get(asset)
             assert r.status_code == 200, f"Asset {asset} failed with {r.status_code}"
@@ -98,6 +109,13 @@ def test_full_ui_api_flow_with_brief_evidence_export_and_shocks(tmp_path: Path) 
         parent_id = run_res.json()["run_id"]
         parent = _poll_until_terminal(client, parent_id)
         assert parent["status"] == "completed"
+        assert parent["created_at"] and parent["completed_at"]
+        assert len(parent["arguments"]) == 3
+        assert len(parent["manifest"]["challenges"]) == 3
+        for chg in parent["manifest"]["challenges"]:
+            assert chg["challenger_role"] in ("fundamental", "market", "quantitative")
+            assert chg["target_argument_id"]
+            assert chg["objection"]
         assert parent["brief"] is not None
         assert parent["brief"]["glossary"]
         assert parent["portfolio"]["stress"]["scenarios"]
@@ -145,3 +163,8 @@ def test_full_ui_api_flow_with_brief_evidence_export_and_shocks(tmp_path: Path) 
         parent_after = client.get(f"/api/v1/runs/{parent_id}").json()
         assert parent_after["manifest"]["snapshot_hash"] == parent["manifest"]["snapshot_hash"]
         assert parent_after["portfolio"]["positions_hash"] == parent["portfolio"]["positions_hash"]
+
+        # 8. Session replacement isolates previous session runs
+        sess2 = client.post("/api/v1/sessions", json={"passcode": "promptwaves-demo", "mode": "fixture"})
+        assert sess2.status_code == 201
+        assert client.get(f"/api/v1/runs/{parent_id}").status_code == 404

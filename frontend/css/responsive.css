@@ -1,7 +1,62 @@
 /* VeriDesk Responsive Rules & Reduced Motion Support */
 
-@media (max-width: 1024px) {
-  .grid-12 {
+@media (max-width: 1120px) {
+  .workflow-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workspace-shell {
+    grid-template-columns: 1fr;
+    gap: var(--space-6);
+  }
+
+  .workspace-sidebar {
+    position: static;
+    gap: var(--space-4);
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sidebar-tab {
+    width: auto;
+    white-space: nowrap;
+  }
+
+  .sidebar-divider {
+    display: none;
+  }
+
+  .sidebar-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .command-card {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .command-card > :first-child,
+  .command-card > :last-child {
+    grid-column: span 2;
+  }
+
+  .lab-workspace-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .grid-12,
+  .grid-3,
+  .grid-4,
+  .pillars-grid,
+  .philosophy-band,
+  .footer-grid {
     grid-template-columns: 1fr;
   }
 
@@ -11,103 +66,73 @@
     grid-column: span 1;
   }
 
-  .command-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .command-company,
-  .command-action {
-    grid-column: span 2;
-  }
-
-  .pipeline-rail {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .grid-3,
-  .pillars-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .pillar-card--center {
-    padding-top: var(--gutter-lg);
-    padding-bottom: var(--gutter-lg);
-  }
-
-  .cmp-grid {
+  .progress-stages {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview-snapshot-grid {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 768px) {
   .container {
-    padding-inline: var(--gutter-md);
+    padding-inline: var(--space-4);
   }
 
-  .top-nav-inner {
-    flex-wrap: wrap;
-    padding-block: var(--gutter-sm);
-  }
-
-  .nav-subtitle,
-  .provenance-label {
+  .primary-nav {
     display: none;
   }
 
-  .hero-atmosphere {
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .home-hero {
+    min-height: calc(100vh - 72px);
+    padding-block: var(--space-12);
     background-image:
-      radial-gradient(ellipse 75% 42% at 50% 56%, rgba(198, 244, 50, 0.16) 0%, rgba(198, 244, 50, 0.04) 50%, transparent 78%),
+      radial-gradient(ellipse 75% 44% at 50% 60%, rgba(198, 244, 50, 0.16) 0%, rgba(198, 244, 50, 0.04) 50%, transparent 78%),
       radial-gradient(ellipse 80% 45% at 50% 15%, rgba(255, 255, 255, 0.05) 0%, transparent 70%),
-      repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0px, rgba(255, 255, 255, 0.025) 1px, transparent 1px, transparent 28px);
+      repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.025) 0px,
+        rgba(255, 255, 255, 0.025) 1px,
+        transparent 1px,
+        transparent 28px
+      );
   }
 
-  .hero-headline {
-    font-size: 2.25rem;   /* 36px */
-    line-height: 2.5rem;  /* 40px */
-    letter-spacing: -0.25px;
+  .home-section {
+    padding-block: var(--space-12);
   }
 
-  .display-num {
-    font-size: 1.875rem;  /* 30px */
-    line-height: 2.125rem;
+  .philosophy-band {
+    padding: var(--space-6);
   }
 
-  .session-form,
-  .command-grid,
+  .workflow-steps,
+  .grid-2,
   .kpi-grid-3,
+  .cmp-grid,
   .hash-compare-grid,
-  .system-info-grid {
+  .telemetry-grid,
+  .meta-grid-2 {
     grid-template-columns: 1fr;
   }
 
-  .app-shell {
-    overflow-x: clip;
+  .command-card {
+    grid-template-columns: 1fr;
   }
 
-  .nav-right {
-    gap: var(--gutter-sm);
-    flex-wrap: wrap;
-  }
-
-  .table-scroll {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    max-width: 100%;
-  }
-
-  .command-company,
-  .command-action {
+  .command-card > :first-child,
+  .command-card > :last-child {
     grid-column: span 1;
   }
 
-  .shock-lab {
-    padding: var(--gutter-md);
-  }
-
-  /* Mobile full-screen accessible dialog for Evidence Passage Drawer */
   .drawer {
-    inset: 0;
-    max-width: 100%;
+    width: 100vw;
+    max-width: 100vw;
     border-left: 0;
   }
 

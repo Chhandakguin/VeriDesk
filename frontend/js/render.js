@@ -1,5 +1,5 @@
 /**
- * VeriDesk Safe DOM Renderer (TASK 015A)
+ * VeriDesk Safe DOM Renderer (TASK 024A.1)
  *
  * SECURITY INVARIANT (SEC-01):
  * Every backend string, evidence excerpt, model argument, and citation is rendered strictly
@@ -8,10 +8,18 @@
  */
 
 import {
+  PROGRESS_STEPS,
+  extractBackendDurationSeconds,
+  extractChallengeRecords,
   extractPrimaryForecast,
-  getDominantCtaKey,
+  formatEvidenceStatusLabel,
+  formatReasonCode,
+  formatRiskStateLabel,
+  formatRunStatusLabel,
+  formatStageLabel,
   isParentShockEligible,
   isRiskVetoed,
+  isRunActive,
   mapBackendStageToIndex,
 } from './state.js';
 
@@ -69,158 +77,56 @@ function isSafeHttpsUrl(url) {
   }
 }
 
-function applyDominantCta(state) {
-  const dominant = getDominantCtaKey(state);
-  const heroBtn = el('hero-run-btn');
-  const cmdBtn = el('primary-run-btn');
-  const shockBtn = el('submit-shock-btn');
-  const retryBtn = el('banner-retry-btn');
+function extractCompanyLabel(companies, companyId) {
+  if (!companyId) return 'Selected company';
+  const match = (companies || []).find(
+    (c) => (c.company_id || c.id || c.ticker || c.symbol) === companyId,
+  );
+  if (!match) return companyId;
+  const symbol = match.ticker || match.symbol || companyId;
+  const name = match.name || match.company_name || '';
+  return name ? `${symbol} — ${name}` : symbol;
+}
 
-  const pairs = [
-    ['hero_run', heroBtn],
-    ['command_run', cmdBtn],
-    ['shock_submit', shockBtn],
-    ['retry', retryBtn],
-  ];
-
-  for (const [key, btn] of pairs) {
-    if (!btn) continue;
-    btn.classList.remove('btn-primary', 'btn-outline');
-    if (key === dominant && !btn.disabled) {
-      btn.classList.add('btn-primary');
-    } else {
-      btn.classList.add('btn-outline');
+/**
+ * Formats actual execution duration cleanly:
+ * 1. Backend telemetry/timestamps (preferred)
+ * 2. Frozen client duration on terminal state (activeRunEndedAt - activeRunStartedAt)
+ * 3. Live client duration ONLY while run is actively executing
+ * 4. "Unavailable" if restored from URL without backend duration telemetry
+ */
+function formatRunElapsed(state) {
+  const run = state.activeRun;
+  const backendSecs = extractBackendDurationSeconds(run);
+  if (backendSecs !== null) {
+    return `${backendSecs.toFixed(1)}s`;
+  }
+  if (run && !isRunActive(run)) {
+    if (state.activeRunStartedAt && state.activeRunEndedAt && state.activeRunEndedAt >= state.activeRunStartedAt) {
+      return `${((state.activeRunEndedAt - state.activeRunStartedAt) / 1000).toFixed(1)}s`;
     }
+    return 'Unavailable';
   }
+  if (state.activeRunStartedAt) {
+    return `${((Date.now() - state.activeRunStartedAt) / 1000).toFixed(1)}s`;
+  }
+  return '—';
 }
 
-export function renderReadinessAndProvenance(state) {
-  const r = state.readiness;
-  const dot = el('readiness-dot');
-  const label = el('readiness-label');
-  const prov = el('provenance-label');
-
-  if (!r) {
-    if (dot) dot.className = 'status-dot status-dot--warn';
-    if (label) label.textContent = 'Backend unreachable';
-    if (prov) {
-      prov.textContent = 'Backend configuration unavailable';
-      prov.className = 'badge badge--warn';
-    }
-    setText('sys-mode-detail', 'Unavailable');
-    setText('sys-model-detail', '—');
-    setText('sys-budget-detail', '—');
-    return;
-  }
-
-  const dataMode = r.data_mode || r.mode?.data_mode || 'unknown';
-  const modelMode = r.model_mode || r.mode?.model_mode || 'unknown';
-  const dataLabel = dataMode === 'fixture' ? 'Demonstration data' : dataMode === 'real' ? 'Real market data' : `Data: ${dataMode}`;
-  const modelLabel = modelMode === 'mock' ? 'Simulated AI analysis' : modelMode === 'live' ? 'Live AI analysis' : `Model: ${modelMode}`;
-
-  if (state.readinessOk) {
-    if (dot) dot.className = 'status-dot status-dot--ok';
-    if (label) label.textContent = 'System ready';
-  } else {
-    if (dot) dot.className = 'status-dot status-dot--danger';
-    if (label) label.textContent = 'Readiness blocked (503)';
-  }
-
-  const isSynthetic = dataMode === 'fixture' || modelMode === 'mock';
-  if (prov) {
-    prov.textContent = `${dataLabel} · ${modelLabel}`;
-    prov.className = isSynthetic ? 'badge badge--warn' : 'badge badge--ok';
-  }
-
-  setText('sys-mode-detail', `${dataLabel} · ${modelLabel} (DB: ${r.db_ok ? 'OK' : 'Blocked'})`);
-  setText('sys-model-detail', r.configured_model || 'Mock adapter');
-  if (r.budget) {
-    setText(
-      'sys-budget-detail',
-      `Queue: ${r.queue_pending ?? 0} pending · RPM: ${r.budget.rpm_used ?? 0}/${r.budget.rpm_limit ?? '—'} · RPD: ${r.budget.rpd_used ?? 0}/${r.budget.rpd_limit ?? '—'}`,
-    );
-  } else {
-    setText('sys-budget-detail', `Queue: ${r.queue_pending ?? 0} pending`);
-  }
-}
-
-export function renderSessionPanel(state) {
-  const panel = el('session-panel');
-  const toggleBtn = el('session-toggle-btn');
-  if (state.sessionAuthenticated) {
-    setBadge('session-status-badge', `[✓] Session active (${state.sessionMode})`, 'ok');
-    if (toggleBtn) toggleBtn.textContent = 'Session active';
-  } else {
-    setBadge('session-status-badge', '[!] Not authenticated', 'warn');
-    if (toggleBtn) toggleBtn.textContent = 'Session access';
-    if (panel) panel.hidden = false;
-  }
-}
-
-export function renderCompanies(state) {
-  const select = el('company-select');
-  const helper = el('cmd-helper');
-  if (!select) return;
-
-  const prev = state.selectedCompanyId;
-  clearChildren(select);
-
-  if (!state.sessionAuthenticated) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = 'Establish session to load permitted companies…';
-    select.appendChild(opt);
-    select.disabled = true;
-    setText('cmd-helper', 'Authenticate above to retrieve GET /api/v1/companies.');
-    return;
-  }
-
-  if (!state.companies.length) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = 'No permitted companies returned by backend';
-    select.appendChild(opt);
-    select.disabled = true;
-    setText('cmd-helper', 'Backend returned an empty company universe.');
-    return;
-  }
-
-  const placeholder = document.createElement('option');
-  placeholder.value = '';
-  placeholder.textContent = 'Select session-permitted company…';
-  select.appendChild(placeholder);
-
-  for (const c of state.companies) {
-    const opt = document.createElement('option');
-    const id = c.company_id || c.id || c.ticker || c.symbol || '';
-    const symbol = c.ticker || c.symbol || id;
-    const name = c.name || c.company_name || '';
-    const sector = c.sector ? ` · ${c.sector}` : '';
-    const freshness = c.latest_session || c.freshness ? ` [${c.latest_session || c.freshness}]` : '';
-    opt.value = id;
-    opt.textContent = name ? `${symbol} — ${name}${sector}${freshness}` : `${symbol}${sector}${freshness}`;
-    select.appendChild(opt);
-  }
-
-  select.disabled = state.uiState === 'queued' || state.uiState === 'running';
-  if (prev && state.companies.some((c) => (c.company_id || c.id || c.symbol) === prev)) {
-    select.value = prev;
-  }
-
-  const selected = state.companies.find((c) => (c.company_id || c.id || c.symbol) === select.value);
-  setText('cmd-asof', selected?.as_of || selected?.latest_session || state.activeRun?.as_of || '—');
-  setText('cmd-benchmark', selected?.benchmark_id || selected?.benchmark || extractPrimaryForecast(state.activeRun)?.benchmark_id || '—');
-  if (helper) {
-    helper.textContent = `${state.companies.length} session-permitted subject(s) loaded from backend.`;
-  }
-}
+/* ── Shared Actionable Banner (Strictly hidden unless non-empty message) ─── */
 
 export function renderBanner(state) {
   const banner = el('global-banner');
   const retryBtn = el('banner-retry-btn');
   if (!banner) return;
 
-  if (!state.banner) {
+  const hasMessage = Boolean(
+    state.banner &&
+      ((state.banner.title && String(state.banner.title).trim()) ||
+        (state.banner.message && String(state.banner.message).trim())),
+  );
+
+  if (!hasMessage) {
     banner.hidden = true;
     if (retryBtn) retryBtn.hidden = true;
     return;
@@ -230,7 +136,13 @@ export function renderBanner(state) {
   banner.className = state.banner.level === 'danger' ? 'banner banner--danger' : 'banner';
   setText('global-banner-title', state.banner.title, 'Notice');
   setText('global-banner-message', state.banner.message, '');
-  setText('global-banner-meta', state.banner.meta, '');
+
+  const metaEl = el('global-banner-meta');
+  if (metaEl) {
+    const hasMeta = Boolean(state.banner.meta && String(state.banner.meta).trim());
+    metaEl.hidden = !hasMeta;
+    metaEl.textContent = hasMeta ? String(state.banner.meta) : '';
+  }
 
   if (retryBtn) {
     retryBtn.hidden = !state.banner.retryable;
@@ -238,101 +150,347 @@ export function renderBanner(state) {
   }
 }
 
-export function renderPipeline(state) {
+/* ── Contextual Provenance Notice ─────────────────────────────────────────── */
+
+export function renderProvenanceNotice(state) {
+  const dataEl = el('provenance-data-text');
+  const modelEl = el('provenance-model-text');
+  const run = state.activeRun || state.shockParentRun;
+  const r = state.readiness;
+
+  const dataMode = run?.mode?.data_mode || run?.data_mode || r?.data_mode || r?.mode?.data_mode || null;
+  const modelMode = run?.mode?.model_mode || run?.model_mode || r?.model_mode || r?.mode?.model_mode || null;
+
+  if (dataEl) {
+    if (dataMode === 'fixture') {
+      dataEl.textContent = 'Research based on fictional demonstration data.';
+    } else if (dataMode === 'real') {
+      dataEl.textContent = 'Research based on rights-cleared market data.';
+    } else {
+      dataEl.textContent = 'Educational research and paper simulation only.';
+    }
+  }
+
+  if (modelEl) {
+    if (modelMode === 'mock') {
+      modelEl.textContent = 'AI analysis: Simulated.';
+    } else if (modelMode === 'live') {
+      modelEl.textContent = 'AI analysis: Live.';
+    } else {
+      modelEl.textContent = '';
+    }
+  }
+}
+
+/* ── Research Workspace Renderers ─────────────────────────────────────────── */
+
+export function renderCompanies(state) {
+  const select = el('company-select');
+  const authPrompt = el('workspace-auth-prompt');
+  if (!select) return;
+
+  const prev = state.selectedCompanyId;
+  clearChildren(select);
+
+  if (authPrompt) {
+    authPrompt.hidden = state.sessionAuthenticated;
+  }
+
+  if (!state.sessionAuthenticated) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Access research to load available companies…';
+    select.appendChild(opt);
+    select.disabled = true;
+    setText('cmd-asof', '—');
+    setText('cmd-benchmark', '—');
+    return;
+  }
+
+  if (!state.companies.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No permitted companies available';
+    select.appendChild(opt);
+    select.disabled = true;
+    setText('cmd-asof', '—');
+    setText('cmd-benchmark', '—');
+    return;
+  }
+
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select a company to research…';
+  select.appendChild(placeholder);
+
+  for (const c of state.companies) {
+    const opt = document.createElement('option');
+    const id = c.company_id || c.id || c.ticker || c.symbol || '';
+    const symbol = c.ticker || c.symbol || id;
+    const name = c.name || c.company_name || '';
+    const sector = c.sector ? ` · ${c.sector}` : '';
+    opt.value = id;
+    opt.textContent = name ? `${symbol} — ${name}${sector}` : `${symbol}${sector}`;
+    select.appendChild(opt);
+  }
+
+  select.disabled = state.uiState === 'queued' || state.uiState === 'running';
+  if (prev && state.companies.some((c) => (c.company_id || c.id || c.ticker || c.symbol) === prev)) {
+    select.value = prev;
+  }
+
+  const selected = state.companies.find(
+    (c) => (c.company_id || c.id || c.ticker || c.symbol) === select.value,
+  );
+  setText('cmd-asof', selected?.as_of || selected?.latest_session || state.activeRun?.as_of || '—');
+  setText(
+    'cmd-benchmark',
+    selected?.benchmark_id || selected?.benchmark || extractPrimaryForecast(state.activeRun)?.benchmark_id || '—',
+  );
+}
+
+export function renderContextualProgress(state) {
+  const card = el('progress-card');
+  const stagesEl = el('progress-stages');
+  if (!card) return;
+
   const run = state.activeRun;
-  const stagesEl = el('pipeline-stages');
+  if (!run) {
+    card.hidden = true;
+    return;
+  }
 
-  setText('tel-run-id', run?.run_id || state.activeRunId || '—');
-  setText('tel-status', run?.status || state.uiState || 'Idle');
-  setText('tel-stage', run?.stage || '—');
-  setText('tel-model', run?.usage?.model_id || run?.manifest?.model_id || run?.model_id || state.readiness?.configured_model || '—');
+  const status = String(run.status || '').toLowerCase();
+  const active = isRunActive(run);
+  const halted = status === 'failed' || status === 'partial';
 
-  const usage = run?.usage || run?.usage_json;
+  card.hidden = !active && !halted;
+  if (card.hidden) return;
+
+  setText('progress-title', active ? formatStageLabel(run.stage) : formatRunStatusLabel(status));
+  setBadge(
+    'progress-status-badge',
+    formatRunStatusLabel(status),
+    halted ? (status === 'failed' ? 'danger' : 'warn') : 'active',
+  );
+
+  setText('tel-run-id', run.run_id || state.activeRunId || '—');
+  setText('tel-status', formatRunStatusLabel(status));
+  setText('tel-stage', formatStageLabel(run.stage));
+  setText(
+    'tel-model',
+    run.usage?.model_id || run.manifest?.model_id || run.model_id || state.readiness?.configured_model || '—',
+  );
+  const usage = run.usage || run.usage_json;
   if (usage && (usage.input_tokens != null || usage.output_tokens != null)) {
     setText('tel-tokens', `${usage.input_tokens ?? 0} in / ${usage.output_tokens ?? 0} out`);
   } else {
     setText('tel-tokens', '—');
   }
-
-  if (state.activeRunStartedAt) {
-    const secs = ((Date.now() - state.activeRunStartedAt) / 1000).toFixed(1);
-    setText('tel-elapsed', `${secs}s`);
-  } else {
-    setText('tel-elapsed', '—');
-  }
+  setText('tel-elapsed', formatRunElapsed(state));
 
   if (!stagesEl) return;
-  const currentStage = String(run?.stage || '').toLowerCase();
-  const status = String(run?.status || '').toLowerCase();
-  const isDone = status === 'complete' || status === 'completed';
-  const activeIdx = isDone ? 8 : mapBackendStageToIndex(currentStage);
-  const isHalted = status === 'failed' || status === 'partial';
-
-  const items = stagesEl.querySelectorAll('li[data-stage]');
-  items.forEach((li, idx) => {
+  const activeIdx = mapBackendStageToIndex(run.stage);
+  const items = stagesEl.querySelectorAll('li[data-step-index]');
+  items.forEach((li) => {
+    const idx = Number(li.dataset.stepIndex);
     li.className = 'stage-step';
-    if (!run || activeIdx < 0) return;
-    if (idx < activeIdx || (isDone && idx <= activeIdx)) {
+    if (activeIdx < 0) return;
+    if (idx < activeIdx) {
       li.classList.add('stage-step--done');
     } else if (idx === activeIdx) {
-      li.classList.add(isHalted ? 'stage-step--halted' : 'stage-step--active');
+      li.classList.add(halted ? 'stage-step--halted' : 'stage-step--active');
     }
   });
 }
 
-export function renderExecutiveSummary(state) {
+export function renderOverviewSnapshot(state) {
+  const emptyCard = el('overview-empty-state');
+  const readyCard = el('overview-run-summary');
   const run = state.activeRun;
-  const brief = run?.brief;
-  const forecast = extractPrimaryForecast(run);
+  const hasResult = Boolean(run && !isRunActive(run));
 
-  if (run) {
-    const dataMode = run.mode?.data_mode || run.data_mode || state.readiness?.data_mode || 'unknown';
-    const modelMode = run.mode?.model_mode || run.model_mode || state.readiness?.model_mode || 'unknown';
-    setText('exec-provenance', `Run ${run.run_id || '—'} · as-of ${run.as_of || '—'} · ${dataMode} / ${modelMode}`);
+  if (emptyCard) emptyCard.hidden = Boolean(run);
+  if (readyCard) readyCard.hidden = !hasResult;
+
+  // Keep cross-page Market Lab links synchronized with eligible baseline run
+  const eligible = isParentShockEligible(run);
+  const labHref = eligible && run?.run_id ? `market-lab.html?parent_id=${encodeURIComponent(run.run_id)}` : 'market-lab.html';
+  for (const id of ['overview-market-lab-link', 'sidebar-market-lab-link', 'nav-market-lab-link', 'mobile-market-lab-link']) {
+    const link = el(id);
+    if (link) link.href = labHref;
+  }
+  const ovLabLink = el('overview-market-lab-link');
+  if (ovLabLink) ovLabLink.hidden = !eligible;
+
+  if (!hasResult) return;
+
+  const forecast = extractPrimaryForecast(run);
+  const portfolio = run.portfolio;
+  const companyId = Array.isArray(run.company_ids) ? run.company_ids[0] : run.company_id || state.selectedCompanyId;
+
+  setText('overview-subject', extractCompanyLabel(state.companies, companyId));
+  setText('overview-asof', run.as_of ? `Data as of ${run.as_of}` : 'Completed research report');
+  setBadge(
+    'overview-status-badge',
+    formatRunStatusLabel(state.uiState),
+    state.uiState === 'failed'
+      ? 'danger'
+      : state.uiState === 'partial' || state.uiState === 'risk_vetoed'
+        ? 'warn'
+        : state.uiState === 'abstained'
+          ? 'neutral'
+          : 'ok',
+  );
+
+  if (forecast && String(forecast.status || '').toLowerCase() !== 'abstained' && forecast.p != null) {
+    setText('snap-forecast', `${(Number(forecast.p) * 100).toFixed(1)}%`);
+    setText('snap-forecast-sub', forecast.n != null ? `Sample k = ${forecast.k ?? '—'} / n = ${forecast.n}` : 'Deterministic estimate');
   } else {
-    setText('exec-provenance', 'No active research run');
+    setText('snap-forecast', 'Abstained');
+    setText('snap-forecast-sub', 'No probability committed');
   }
 
-  // Plain-language Investor Brief
+  const items = Array.isArray(state.evidenceList) ? state.evidenceList : [];
+  const admittedCount = items.filter(
+    (i) =>
+      String(i.status || i.admission_status || '').toLowerCase() === 'verified' ||
+      String(i.admission_status || '').toLowerCase() === 'admitted',
+  ).length;
+  setText('snap-evidence', `${admittedCount} verified`);
+  setText('snap-evidence-sub', `${items.length - admittedCount} excluded or quarantined`);
+
+  if (portfolio) {
+    const vetoed = isRiskVetoed(portfolio);
+    setText('snap-risk', formatRiskStateLabel(portfolio.risk_state, vetoed));
+    setText('snap-risk-sub', portfolio.nav_paise != null ? `Virtual NAV ${formatPaise(portfolio.nav_paise)}` : 'Paper simulation');
+  } else {
+    setText('snap-risk', 'Unavailable');
+    setText('snap-risk-sub', 'No portfolio record returned');
+  }
+
+  setText('ov-tel-run-id', run.run_id || state.activeRunId || '—');
+  setText(
+    'ov-tel-model',
+    run.usage?.model_id || run.manifest?.model_id || run.model_id || state.readiness?.configured_model || '—',
+  );
+  const usage = run.usage || run.usage_json;
+  setText(
+    'ov-tel-tokens',
+    usage && (usage.input_tokens != null || usage.output_tokens != null)
+      ? `${usage.input_tokens ?? 0} in / ${usage.output_tokens ?? 0} out`
+      : '—',
+  );
+  setText('ov-tel-elapsed', formatRunElapsed(state));
+}
+
+function renderGlossary(glossary) {
+  const container = el('brief-glossary');
+  if (!container) return;
+  clearChildren(container);
+
+  if (Array.isArray(glossary) && glossary.length > 0) {
+    const ul = document.createElement('ul');
+    ul.className = 'glossary-list';
+    for (const g of glossary) {
+      const li = document.createElement('li');
+      li.className = 'glossary-item';
+
+      const term = document.createElement('span');
+      term.className = 'glossary-term';
+      term.textContent = g.term || g.name || 'Term';
+
+      const def = document.createElement('p');
+      def.className = 'glossary-def';
+      def.textContent = g.definition || g.description || g.meaning || '—';
+
+      li.append(term, def);
+      ul.appendChild(li);
+    }
+    container.appendChild(ul);
+    return;
+  }
+
+  if (typeof glossary === 'string' && glossary.trim()) {
+    // Split semicolon or middle-dot delimited plain-text glossaries into readable entries if present
+    const parts = glossary.split(/\s*[·;]\s*/).filter(Boolean);
+    if (parts.length > 1) {
+      const ul = document.createElement('ul');
+      ul.className = 'glossary-list';
+      for (const p of parts) {
+        const li = document.createElement('li');
+        li.className = 'glossary-item';
+        const colonIdx = p.indexOf(':');
+        if (colonIdx > 0) {
+          const term = document.createElement('span');
+          term.className = 'glossary-term';
+          term.textContent = p.slice(0, colonIdx).trim();
+          const def = document.createElement('p');
+          def.className = 'glossary-def';
+          def.textContent = p.slice(colonIdx + 1).trim();
+          li.append(term, def);
+        } else {
+          const def = document.createElement('p');
+          def.className = 'glossary-def';
+          def.textContent = p.trim();
+          li.appendChild(def);
+        }
+        ul.appendChild(li);
+      }
+      container.appendChild(ul);
+      return;
+    }
+    container.textContent = glossary;
+    return;
+  }
+
+  container.textContent = 'No glossary definitions provided.';
+}
+
+export function renderReportTab(state) {
+  const empty = el('report-empty');
+  const content = el('report-content');
+  const run = state.activeRun;
+  const hasResult = Boolean(run && !isRunActive(run));
+
+  if (empty) empty.hidden = hasResult;
+  if (content) content.hidden = !hasResult;
+  if (!hasResult) return;
+
+  const brief = run.brief;
+  const forecast = extractPrimaryForecast(run);
+
   if (brief && typeof brief === 'object') {
-    setBadge('brief-status-tag', '[✓] Validated brief', 'ok');
+    setBadge('brief-status-tag', 'Verified brief', 'ok');
     setText('brief-known', brief.what_is_known || brief.summary || brief.known, '—');
     setText('brief-opposing', brief.strongest_opposing_view || brief.opposing_view, '—');
     setText('brief-uncertain', brief.what_remains_uncertain || brief.uncertainty, '—');
     setText('brief-invalidate', brief.invalidation_conditions || brief.what_could_invalidate, '—');
-    if (Array.isArray(brief.glossary) && brief.glossary.length) {
-      setText(
-        'brief-glossary',
-        brief.glossary.map((g) => `${g.term}: ${g.definition}`).join(' · '),
-      );
-    } else {
-      setText('brief-glossary', brief.glossary || 'No glossary terms provided.');
-    }
+    renderGlossary(brief.glossary);
   } else if (typeof brief === 'string' && brief.trim()) {
-    setBadge('brief-status-tag', '[✓] Validated brief', 'ok');
+    setBadge('brief-status-tag', 'Verified brief', 'ok');
     setText('brief-known', brief);
     setText('brief-opposing', '—');
     setText('brief-uncertain', '—');
     setText('brief-invalidate', '—');
-    setText('brief-glossary', '—');
+    renderGlossary(null);
   } else {
-    setBadge('brief-status-tag', run ? 'Pending commit' : 'Awaiting execution', 'neutral');
-    setText('brief-known', run ? 'Investor brief renders after validated run commit.' : 'No verified findings yet. Run the research committee to render admitted evidence.');
+    setBadge('brief-status-tag', 'Not returned', 'neutral');
+    setText('brief-known', 'No plain-language brief was returned for this run.');
     setText('brief-opposing', '—');
     setText('brief-uncertain', '—');
     setText('brief-invalidate', '—');
-    setText('brief-glossary', 'Plain-language term definitions returned by Investor Education appear here.');
+    renderGlossary(null);
   }
 
-  // Deterministic Probabilistic Forecast
   const abstainBox = el('forecast-abstain-box');
   const barFill = el('forecast-bar-fill');
 
   if (!forecast) {
-    setBadge('forecast-state-badge', run ? 'Pending' : 'Idle', 'neutral');
+    setBadge('forecast-state-badge', 'Unavailable', 'neutral');
     setText('forecast-prob', '—');
-    setText('forecast-eligibility-note', 'No active forecast');
-    setText('forecast-event', 'Event & horizon: Awaiting backend forecast contract.');
+    setText('forecast-eligibility-note', 'No forecast contract returned.');
+    setText('forecast-event', '—');
     if (barFill) barFill.style.width = '0%';
     if (abstainBox) abstainBox.hidden = true;
     setText('forecast-sample', '—');
@@ -354,55 +512,76 @@ export function renderExecutiveSummary(state) {
   setText('forecast-method', forecast.method_version || '—');
 
   if (isAbstained) {
-    setBadge('forecast-state-badge', '[—] Abstained', 'neutral');
+    setBadge('forecast-state-badge', 'Abstained', 'neutral');
     setText('forecast-prob', '—');
-    setText('forecast-eligibility-note', 'Forecast abstained (no probability committed)');
+    setText('forecast-eligibility-note', 'No probability committed');
     if (barFill) barFill.style.width = '0%';
     if (abstainBox) abstainBox.hidden = false;
-    setText('forecast-abstain-reason', forecast.abstain_reason || 'Insufficient eligible historical evidence or calendar data.');
+    setText(
+      'forecast-abstain-reason',
+      forecast.abstain_reason || 'Insufficient eligible historical evidence or calendar data.',
+    );
   } else {
     const pNum = Number(forecast.p);
     const pct = Number.isFinite(pNum) ? Math.max(0, Math.min(100, pNum * 100)) : 0;
     const aboveHeuristic = pNum > 0.55;
-    setBadge('forecast-state-badge', '[✓] Committed', 'ok');
+    setBadge('forecast-state-badge', 'Committed', 'ok');
     setText('forecast-prob', Number.isFinite(pNum) ? `${pct.toFixed(1)}%` : '—');
     setText(
       'forecast-eligibility-note',
       aboveHeuristic
-        ? 'Above 55% policy heuristic (subject to risk engine)'
-        : 'Committed forecast ≤55% heuristic (portfolio ineligible, NOT abstained)',
+        ? 'Above 55% policy heuristic (evaluated independently by risk engine)'
+        : 'Committed at or below 55% heuristic (ineligible for paper allocation, not abstained)',
     );
     if (barFill) barFill.style.width = `${pct}%`;
     if (abstainBox) abstainBox.hidden = true;
   }
 }
 
-function renderClaimChips(containerId, claimIds, onClaimClick) {
+function renderClaimChips(containerId, claimIds, evidenceList, onClaimClick) {
   const container = el(containerId);
   if (!container) return;
   clearChildren(container);
 
   if (!Array.isArray(claimIds) || claimIds.length === 0) {
     const empty = document.createElement('span');
-    empty.className = 'text-muted';
-    empty.textContent = '0 claims';
+    empty.className = 'body-subtle';
+    empty.textContent = 'No linked evidence claims';
     container.appendChild(empty);
     return;
   }
 
   for (const cid of claimIds) {
+    const cidStr = String(cid);
+    const match = (evidenceList || []).find(
+      (item) => item.claim_id === cidStr || item.id === cidStr || item.evidence_id === cidStr,
+    );
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'claim-chip tech-mono';
-    btn.textContent = String(cid);
-    btn.addEventListener('click', () => onClaimClick(String(cid), btn));
+    btn.textContent = cidStr;
+    if (match?.proposition || match?.claim_text) {
+      btn.title = String(match.proposition || match.claim_text);
+    }
+    btn.addEventListener('click', () => onClaimClick(cidStr, btn));
     container.appendChild(btn);
   }
 }
 
-export function renderCommittee(state, onClaimClick) {
+export function renderCommitteeTab(state, onClaimClick) {
+  const empty = el('committee-empty');
+  const content = el('committee-content');
   const run = state.activeRun;
-  const rawArgs = Array.isArray(run?.arguments) ? run.arguments : [];
+  const hasResult = Boolean(run && !isRunActive(run));
+
+  if (empty) empty.hidden = hasResult;
+  if (content) content.hidden = !hasResult;
+  if (!hasResult) return;
+
+  const rawArgs = Array.isArray(run.arguments) ? run.arguments : [];
+  const challenges = extractChallengeRecords(run);
+  const challengeSet = new Set(challenges);
+  const initialArgs = rawArgs.filter((a) => !challengeSet.has(a));
 
   const roleMap = [
     { key: 'fundamental', match: /fundamental/i },
@@ -410,15 +589,19 @@ export function renderCommittee(state, onClaimClick) {
     { key: 'quant', match: /quant/i },
   ];
 
+  const initialArgById = new Map();
+  for (const a of initialArgs) {
+    const aid = a.argument_id || a.id || a.validated_payload?.argument_id;
+    if (aid) initialArgById.set(String(aid), a);
+  }
+
   for (const { key, match } of roleMap) {
-    const arg = rawArgs.find(
-      (a) => match.test(String(a.role || '')) && !/challenge/i.test(String(a.phase || '')),
-    );
+    const arg = initialArgs.find((a) => match.test(String(a.role || '')));
     if (!arg) {
-      setBadge(`stance-${key}`, 'Awaiting', 'neutral');
-      setText(`findings-${key}`, 'No validated findings yet.');
+      setBadge(`stance-${key}`, 'Unavailable', 'neutral');
+      setText(`findings-${key}`, 'No validated findings returned.');
       setText(`uncertainty-${key}`, '—');
-      renderClaimChips(`claims-${key}`, [], onClaimClick);
+      renderClaimChips(`claims-${key}`, [], state.evidenceList, onClaimClick);
       continue;
     }
 
@@ -427,43 +610,66 @@ export function renderCommittee(state, onClaimClick) {
     setText(`findings-${key}`, payload.inference || payload.summary || '—');
     const unc = Array.isArray(payload.uncertainty) ? payload.uncertainty.join(' · ') : payload.uncertainty;
     setText(`uncertainty-${key}`, unc || '—');
-    renderClaimChips(`claims-${key}`, payload.supporting_claim_ids || [], onClaimClick);
+    renderClaimChips(`claims-${key}`, payload.supporting_claim_ids || [], state.evidenceList, onClaimClick);
   }
 
-  // Ring cross-examination
-  const challenges = rawArgs.filter((a) => /challenge/i.test(String(a.phase || '')));
-  const findChallenge = (roleRegex) => challenges.find((c) => roleRegex.test(String(c.role || '')));
+  // Ring cross-examination: match by challenger role OR target_argument_id's target role
+  const findChallenge = (challengerRegex, targetRegex) => {
+    const byChallenger = challenges.find((c) => {
+      const p = c.validated_payload || c.payload || c;
+      const roleStr = String(
+        c.role || c.challenger_role || c.challenger || c.source_role || p.role || p.challenger_role || '',
+      );
+      return challengerRegex.test(roleStr);
+    });
+    if (byChallenger) return byChallenger;
+
+    return challenges.find((c) => {
+      const p = c.validated_payload || c.payload || c;
+      const targetId = c.target_argument_id || p.target_argument_id;
+      if (targetId && initialArgById.has(String(targetId))) {
+        const targetArg = initialArgById.get(String(targetId));
+        return targetRegex.test(String(targetArg.role || ''));
+      }
+      const targetRoleStr = String(c.target_role || p.target_role || '');
+      return targetRegex.test(targetRoleStr);
+    });
+  };
 
   const pairs = [
-    { id: 'cross-f-m', rec: findChallenge(/fundamental/i) },
-    { id: 'cross-m-q', rec: findChallenge(/market/i) },
-    { id: 'cross-q-f', rec: findChallenge(/quant/i) },
+    { id: 'cross-f-m', rec: findChallenge(/fundamental/i, /market/i) },
+    { id: 'cross-m-q', rec: findChallenge(/market/i, /quant/i) },
+    { id: 'cross-q-f', rec: findChallenge(/quant/i, /fundamental/i) },
   ];
 
   for (const { id, rec } of pairs) {
     if (!rec) {
-      setText(id, 'No validated challenge recorded yet.');
+      setText(id, 'Challenge record was not returned in this run payload.');
       setText(`${id}-unresolved`, '');
       continue;
     }
     const p = rec.validated_payload || rec.payload || rec;
-    setText(id, p.objection || p.inference || '—');
-    const unresolved = p.unresolved_issue || (Array.isArray(p.uncertainty) && p.uncertainty.length ? p.uncertainty.join(' · ') : '');
+    const objection = p.objection || p.challenge || p.inference || p.summary || '—';
+    const revision = p.response_to_objection_or_revision;
+    setText(id, revision ? `${objection} — Revision: ${revision}` : objection);
+    const unresolved =
+      p.unresolved_issue ||
+      (Array.isArray(p.uncertainty) && p.uncertainty.length ? p.uncertainty.join(' · ') : '');
     setText(`${id}-unresolved`, unresolved ? `Unresolved: ${unresolved}` : '');
   }
 
   // CRO Adjudication
-  const thesisObj = run?.thesis;
+  const thesisObj = run.thesis;
   const t = thesisObj?.validated_payload || thesisObj?.payload || thesisObj;
   if (!t) {
-    setText('cro-thesis', 'Awaiting committee adjudication.');
+    setText('cro-thesis', 'No research assessment returned.');
     setText('cro-resolutions', '—');
     setText('cro-disagreement', '—');
-    renderClaimChips('cro-refs', [], onClaimClick);
+    renderClaimChips('cro-refs', [], state.evidenceList, onClaimClick);
     return;
   }
 
-  setText('cro-thesis', t.thesis_inference || t.inference || t.summary || 'Adjudication committed.');
+  setText('cro-thesis', t.thesis_inference || t.inference || t.summary || 'Assessment committed.');
   const resolutions = Array.isArray(t.conflict_resolutions)
     ? t.conflict_resolutions.map((r) => (typeof r === 'string' ? r : r.resolution || JSON.stringify(r))).join(' · ')
     : t.conflict_resolutions;
@@ -472,20 +678,32 @@ export function renderCommittee(state, onClaimClick) {
     ? t.remaining_disagreement.join(' · ')
     : t.remaining_disagreement;
   setText('cro-disagreement', disagreement || 'None recorded');
-  renderClaimChips('cro-refs', t.accepted_claim_ids || [], onClaimClick);
+  renderClaimChips('cro-refs', t.accepted_claim_ids || [], state.evidenceList, onClaimClick);
 }
 
-export function renderEvidenceFirewall(state, onInspectEvidence) {
+export function renderEvidenceTab(state, onInspectEvidence) {
+  const empty = el('evidence-empty');
+  const content = el('evidence-content');
   const tbody = el('firewall-tbody');
-  if (!tbody) return;
-  clearChildren(tbody);
+  const run = state.activeRun;
+  const hasResult = Boolean(run && !isRunActive(run));
 
+  if (empty) empty.hidden = hasResult;
+  if (content) content.hidden = !hasResult;
+  if (!hasResult || !tbody) return;
+
+  clearChildren(tbody);
   const items = Array.isArray(state.evidenceList) ? state.evidenceList : [];
-  const admitted = items.filter((i) => String(i.status || i.admission_status || '').toLowerCase() === 'verified' || String(i.admission_status || '').toLowerCase() === 'admitted');
+  const admitted = items.filter(
+    (i) =>
+      String(i.status || i.admission_status || '').toLowerCase() === 'verified' ||
+      String(i.admission_status || '').toLowerCase() === 'admitted',
+  );
   const excluded = items.filter((i) => !admitted.includes(i));
 
   setText('fw-admitted-count', admitted.length, '0');
   setText('fw-quarantined-count', excluded.length, '0');
+  setText('tab-evidence-count', items.length > 0 ? String(items.length) : '');
 
   const visible =
     state.evidenceFilter === 'admitted'
@@ -499,7 +717,7 @@ export function renderEvidenceFirewall(state, onInspectEvidence) {
     const td = document.createElement('td');
     td.colSpan = 4;
     td.className = 'empty-cell';
-    td.textContent = items.length ? 'No evidence items match this filter.' : 'No evidence records ingested yet.';
+    td.textContent = items.length ? 'No evidence items match this filter.' : 'No evidence records returned for this run.';
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -508,14 +726,29 @@ export function renderEvidenceFirewall(state, onInspectEvidence) {
   for (const item of visible) {
     const tr = document.createElement('tr');
 
-    const tdId = document.createElement('td');
-    tdId.className = 'tech-mono';
-    tdId.textContent = item.claim_id || item.evidence_id || item.id || '—';
+    // Column 1: Readable claim description primary, technical audit ID + origin secondary
+    const tdClaim = document.createElement('td');
+    const rawId = item.claim_id || item.evidence_id || item.id || '—';
+    const readableDesc = item.proposition || item.claim_text || item.summary || null;
 
+    const descEl = document.createElement('p');
+    descEl.className = 'evidence-desc';
+    descEl.textContent = readableDesc || `Claim ${rawId}`;
+    tdClaim.appendChild(descEl);
+
+    const metaParts = [`Ref: ${rawId}`];
+    if (item.origin_cluster) metaParts.push(`Origin: ${item.origin_cluster}`);
+    if (item.period) metaParts.push(`Period: ${item.period}`);
+    const metaEl = document.createElement('p');
+    metaEl.className = 'evidence-meta tech-mono';
+    metaEl.textContent = metaParts.join(' · ');
+    tdClaim.appendChild(metaEl);
+
+    // Column 2: Verification badge
     const tdStatus = document.createElement('td');
-    const statusText = String(item.status || item.admission_status || 'unknown');
+    const rawStatus = String(item.status || item.admission_status || '');
+    const stLower = rawStatus.toLowerCase();
     const badge = document.createElement('span');
-    const stLower = statusText.toLowerCase();
     const variant =
       stLower === 'verified' || stLower === 'admitted'
         ? 'ok'
@@ -523,13 +756,14 @@ export function renderEvidenceFirewall(state, onInspectEvidence) {
           ? 'danger'
           : 'warn';
     badge.className = `badge badge--${variant}`;
-    badge.textContent = statusText;
+    badge.textContent = formatEvidenceStatusLabel(rawStatus);
     tdStatus.appendChild(badge);
 
+    // Column 3: Human-readable reason
     const tdReason = document.createElement('td');
-    const origin = item.origin_cluster ? `Origin: ${item.origin_cluster} · ` : '';
-    tdReason.textContent = `${origin}${item.reason || item.proposition || '—'}`;
+    tdReason.textContent = item.reason ? formatReasonCode(item.reason) : 'Verified against admitted source passage.';
 
+    // Column 4: Clickable source passage inspector
     const tdAction = document.createElement('td');
     const evidenceId = item.evidence_id || (Array.isArray(item.evidence_ids) ? item.evidence_ids[0] : null);
     if (evidenceId) {
@@ -543,19 +777,41 @@ export function renderEvidenceFirewall(state, onInspectEvidence) {
       tdAction.textContent = '—';
     }
 
-    tr.append(tdId, tdStatus, tdReason, tdAction);
+    tr.append(tdClaim, tdStatus, tdReason, tdAction);
     tbody.appendChild(tr);
   }
 }
 
-export function renderRiskPanel(state) {
-  const portfolio = state.activeRun?.portfolio;
+export function renderPortfolioTab(state) {
+  const empty = el('portfolio-empty');
+  const content = el('portfolio-content');
+  const run = state.activeRun;
+  const hasResult = Boolean(run && !isRunActive(run));
+
+  if (empty) empty.hidden = hasResult;
+  if (content) content.hidden = !hasResult;
+  if (!hasResult) return;
+
+  const portfolio = run.portfolio;
+  const forecast = extractPrimaryForecast(run);
   const vetoCallout = el('risk-veto-callout');
+  const abstainCallout = el('risk-abstain-callout');
   const allocBar = el('risk-alloc-bar');
   const stressTbody = el('stress-tbody');
+  const posTbody = el('positions-tbody');
+
+  const isAbstained = Boolean(
+    forecast &&
+      (String(forecast.status || '').toLowerCase() === 'abstained' ||
+        forecast.p === null ||
+        forecast.p === undefined),
+  );
+  if (abstainCallout) {
+    abstainCallout.hidden = !isAbstained;
+  }
 
   if (!portfolio) {
-    setBadge('risk-state-badge', state.activeRun ? 'Pending' : 'Idle', 'neutral');
+    setBadge('risk-state-badge', 'Unavailable', 'neutral');
     if (vetoCallout) vetoCallout.hidden = true;
     setText('risk-nav', '—');
     setText('risk-cash', '—');
@@ -563,31 +819,17 @@ export function renderRiskPanel(state) {
     setText('risk-limits', '—');
     setText('risk-fees', '—');
     setText('risk-stress', '—');
-    setText('risk-alloc-label', 'Awaiting risk evaluation');
-    if (allocBar) {
-      allocBar.style.width = '0%';
-      allocBar.className = 'prob-bar-fill';
-    }
+    setText('risk-alloc-label', 'Unavailable');
+    if (allocBar) allocBar.style.width = '0%';
     setText('risk-policy-hash', '—');
     setText('risk-positions-hash', '—');
-    if (stressTbody) {
-      clearChildren(stressTbody);
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 4;
-      td.className = 'empty-cell';
-      td.textContent = 'No stress-test evaluation yet.';
-      tr.appendChild(td);
-      stressTbody.appendChild(tr);
-    }
     return;
   }
 
   const vetoed = isRiskVetoed(portfolio);
-  const riskState = String(portfolio.risk_state || (vetoed ? 'vetoed' : 'normal'));
   setBadge(
     'risk-state-badge',
-    vetoed ? `[×] ${riskState}` : `[✓] ${riskState}`,
+    formatRiskStateLabel(portfolio.risk_state, vetoed),
     vetoed ? 'danger' : 'ok',
   );
 
@@ -595,9 +837,10 @@ export function renderRiskPanel(state) {
     vetoCallout.hidden = !vetoed;
     if (vetoed) {
       const breaches = portfolio.breaches || portfolio.breaches_json || [];
-      const reason = Array.isArray(breaches) && breaches.length
-        ? breaches.map((b) => (typeof b === 'string' ? b : b.reason || JSON.stringify(b))).join(' · ')
-        : portfolio.veto_reason || 'Independent Risk Engine restricted or vetoed fresh equity allocation.';
+      const reason =
+        Array.isArray(breaches) && breaches.length
+          ? breaches.map((b) => (typeof b === 'string' ? formatReasonCode(b) : formatReasonCode(b.reason || JSON.stringify(b)))).join(' · ')
+          : portfolio.veto_reason || 'Independent Risk Engine restricted or vetoed fresh equity allocation.';
       setText('risk-veto-reason', reason);
     }
   }
@@ -658,6 +901,41 @@ export function renderRiskPanel(state) {
   setText('risk-policy-hash', portfolio.policy_hash || '—');
   setText('risk-positions-hash', portfolio.positions_hash || '—');
 
+  if (posTbody) {
+    clearChildren(posTbody);
+    const positions = Array.isArray(portfolio.positions)
+      ? portfolio.positions
+      : Array.isArray(portfolio.positions_json)
+        ? portfolio.positions_json
+        : [];
+    if (!positions.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'empty-cell';
+      td.textContent = 'No illustrative equity positions allocated (100% virtual cash).';
+      tr.appendChild(td);
+      posTbody.appendChild(tr);
+    } else {
+      for (const pos of positions) {
+        const tr = document.createElement('tr');
+        const tdComp = document.createElement('td');
+        tdComp.textContent = pos.company_id || pos.ticker || pos.symbol || '—';
+        const tdShares = document.createElement('td');
+        tdShares.className = 'num';
+        tdShares.textContent = pos.shares != null ? String(pos.shares) : '—';
+        const tdVal = document.createElement('td');
+        tdVal.className = 'num';
+        tdVal.textContent = pos.market_value_paise != null ? formatPaise(pos.market_value_paise) : formatPaise(pos.notional_paise);
+        const tdWeight = document.createElement('td');
+        tdWeight.className = 'num';
+        tdWeight.textContent = pos.weight != null ? formatPercent(Number(pos.weight)) : '—';
+        tr.append(tdComp, tdShares, tdVal, tdWeight);
+        posTbody.appendChild(tr);
+      }
+    }
+  }
+
   if (stressTbody) {
     clearChildren(stressTbody);
     if (!stressList.length) {
@@ -674,129 +952,19 @@ export function renderRiskPanel(state) {
         const tdName = document.createElement('td');
         tdName.textContent = s.scenario_name || s.scenario || s.name || '—';
         const tdLoss = document.createElement('td');
+        tdLoss.className = 'num';
         tdLoss.textContent = s.loss_paise != null ? formatPaise(s.loss_paise) : '—';
         const tdNav = document.createElement('td');
+        tdNav.className = 'num';
         tdNav.textContent = s.post_shock_nav_paise != null ? formatPaise(s.post_shock_nav_paise) : '—';
         const tdCheck = document.createElement('td');
         const isBreached = Boolean(s.breached ?? s.breach);
-        tdCheck.textContent = isBreached ? '[×] Exceeds 8% budget' : '[✓] Within budget';
+        tdCheck.textContent = isBreached ? 'Exceeds 8% budget' : 'Within 8% budget';
         tr.append(tdName, tdLoss, tdNav, tdCheck);
         stressTbody.appendChild(tr);
       }
     }
   }
-}
-
-export function renderMarketShock(state) {
-  const eligible = isParentShockEligible(state.activeRun);
-  const input = el('shock-event-input');
-  const hint = el('shock-source-input');
-  const submitBtn = el('submit-shock-btn');
-
-  const isChildRunning =
-    state.shockChildRun &&
-    !['complete', 'completed', 'partial', 'abstained', 'failed'].includes(
-      String(state.shockChildRun.status || '').toLowerCase(),
-    );
-
-  if (input) input.disabled = !eligible || isChildRunning;
-  if (hint) hint.disabled = !eligible || isChildRunning;
-  if (submitBtn) {
-    const hasText = Boolean(input && input.value.trim().length > 0);
-    submitBtn.disabled = !eligible || isChildRunning || !hasText;
-  }
-
-  if (state.shockChildRun) {
-    setBadge(
-      'shock-stage-mirror',
-      `Child: ${state.shockChildRun.status || 'running'} (${state.shockChildRun.stage || '—'})`,
-      isChildRunning ? 'active' : 'neutral',
-    );
-  } else {
-    setBadge('shock-stage-mirror', 'Child run: Idle', 'neutral');
-  }
-
-  const cmp = state.shockComparison;
-  if (!cmp) {
-    setBadge(
-      'cmp-comparable-badge',
-      state.shockComparisonState === 'pending' ? 'Running child…' : 'Unavailable',
-      'neutral',
-    );
-    setText('cmp-evidence', '—');
-    setText('cmp-prob', '—');
-    setText('cmp-stress', '—');
-    setText('cmp-thesis', '—');
-    setText(
-      'cmp-reason-note',
-      state.shockComparisonReason || 'Complete a baseline run and submit a shock event to inspect parent-vs-child deltas.',
-    );
-    setBadge('invariant-status', 'Pending comparison', 'neutral');
-    setText('invariant-parent', '—');
-    setText('invariant-child', '—');
-    setText('invariant-policy', '—');
-    setText('invariant-reasons', '—');
-    return;
-  }
-
-  const comparable = cmp.comparable !== false;
-  setBadge(
-    'cmp-comparable-badge',
-    comparable ? '[✓] Comparable' : '[—] Not comparable',
-    comparable ? 'ok' : 'warn',
-  );
-
-  const subEv = cmp.submitted_evidence || {};
-  const subParts = [subEv.status || subEv.classification || '—'];
-  if (subEv.scenario) subParts.push(`Scenario: ${subEv.scenario} (hypothetical)`);
-  if (Array.isArray(subEv.reasons) && subEv.reasons.length) subParts.push(subEv.reasons.join(', '));
-  setText('cmp-evidence', subParts.join(' · '));
-
-  const pDelta = cmp.forecast?.probability_delta ?? cmp.forecast_delta?.p_delta ?? cmp.p_delta;
-  setText(
-    'cmp-prob',
-    !comparable
-      ? 'Not comparable'
-      : pDelta != null
-        ? `${Number(pDelta) >= 0 ? '+' : ''}${(Number(pDelta) * 100).toFixed(2)} pp`
-        : 'Unchanged / unavailable',
-  );
-
-  const stressDelta = cmp.stress?.worst_loss_delta_paise ?? cmp.stress_delta?.worst_loss_delta_paise ?? cmp.worst_loss_delta_paise;
-  setText('cmp-stress', stressDelta != null ? formatPaise(stressDelta) : 'Unchanged / unavailable');
-
-  const thesisNote =
-    cmp.thesis?.child?.thesis_inference ||
-    cmp.thesis_comparison?.summary ||
-    (cmp.thesis?.judge_gate_disagreement ? 'Judge gate disagreement recorded' : null) ||
-    'Recorded in audit';
-  setText('cmp-thesis', thesisNote);
-  setText(
-    'cmp-reason-note',
-    Array.isArray(cmp.reasons) && cmp.reasons.length ? cmp.reasons.join(' · ') : (cmp.reason || 'Controlled replay comparison loaded from backend.'),
-  );
-
-  const inv = cmp.invariants || cmp.numerical_invariants || {};
-  const invHeld = inv.numerical_invariance_held === true || inv.held === true || inv.passed === true;
-  const invKnown =
-    typeof inv.numerical_invariance_held === 'boolean' ||
-    typeof inv.held === 'boolean' ||
-    typeof inv.passed === 'boolean';
-  setBadge(
-    'invariant-status',
-    !invKnown ? 'Unavailable' : invHeld ? '[✓] Numerical invariant held' : '[!] Numerical delta detected',
-    !invKnown ? 'neutral' : invHeld ? 'ok' : 'warn',
-  );
-
-  const snapParent = cmp.hashes?.snapshot_hash?.parent || cmp.hashes?.parent_snapshot_hash || '—';
-  const snapChild = cmp.hashes?.snapshot_hash?.child || cmp.hashes?.child_snapshot_hash || '—';
-  const featHash = cmp.hashes?.feature_hash?.parent || cmp.hashes?.feature_hash || '—';
-  const polHash = cmp.hashes?.policy_hash?.parent || cmp.hashes?.policy_hash || '—';
-  setText('invariant-parent', `${cmp.parent_id || '—'} · ${snapParent}`);
-  setText('invariant-child', `${cmp.child_id || '—'} · ${snapChild}`);
-  setText('invariant-policy', `Feature: ${featHash} · Policy: ${polHash}`);
-  const invReasons = Array.isArray(inv.reasons) ? inv.reasons.join(' · ') : (Array.isArray(cmp.reasons) && cmp.reasons.length ? cmp.reasons.join(' · ') : inv.reason);
-  setText('invariant-reasons', invReasons || '—');
 }
 
 export function renderEvidenceDrawerContent({ loading = false, error = null, detail = null }) {
@@ -811,13 +979,16 @@ export function renderEvidenceDrawerContent({ loading = false, error = null, det
   if (!detail) {
     if (!loading && !error) {
       setText('drawer-source-id', '—');
-      setText('drawer-excerpt', 'Select a claim or evidence record to inspect its verified passage.');
+      setText('drawer-excerpt', 'Select an evidence item or claim reference to inspect its verified passage.');
     }
     return;
   }
 
   setText('drawer-source-id', detail.evidence_id || detail.source_id || '—');
-  setText('drawer-excerpt', detail.permitted_excerpt || detail.excerpt || 'Excerpt restricted by source rights; see locator.');
+  setText(
+    'drawer-excerpt',
+    detail.permitted_excerpt || detail.excerpt || 'Excerpt restricted by source rights; see locator.',
+  );
   setText('drawer-locator', detail.passage_locator || detail.canonical_locator || '—');
   setText('drawer-origin', detail.origin_cluster || '—');
   setText('drawer-pub-time', detail.published_at || '—');
@@ -827,13 +998,15 @@ export function renderEvidenceDrawerContent({ loading = false, error = null, det
   if (flags && typeof flags === 'object') {
     setText(
       'drawer-flags',
-      Object.entries(flags).map(([k, v]) => `${k}: ${v}`).join(' · '),
+      Object.entries(flags)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' · '),
     );
   } else {
     setText('drawer-flags', '—');
   }
 
-  setText('drawer-compliance', detail.status || detail.support_status || '—');
+  setText('drawer-compliance', formatEvidenceStatusLabel(detail.status || detail.support_status));
 
   const linkCell = el('drawer-link');
   if (linkCell) {
@@ -844,7 +1017,7 @@ export function renderEvidenceDrawerContent({ loading = false, error = null, det
       a.href = url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.className = 'source-link';
+      a.className = 'text-link';
       a.textContent = url;
       linkCell.appendChild(a);
     } else {
@@ -853,30 +1026,240 @@ export function renderEvidenceDrawerContent({ loading = false, error = null, det
   }
 }
 
-export function renderAll(state, handlers) {
-  renderReadinessAndProvenance(state);
-  renderSessionPanel(state);
-  renderCompanies(state);
+export function renderResearchWorkspace(state, handlers) {
   renderBanner(state);
-  renderPipeline(state);
-  renderExecutiveSummary(state);
-  renderCommittee(state, handlers.onClaimClick);
-  renderEvidenceFirewall(state, handlers.onInspectEvidence);
-  renderRiskPanel(state);
-  renderMarketShock(state);
+  renderProvenanceNotice(state);
+  renderCompanies(state);
+  renderContextualProgress(state);
+  renderOverviewSnapshot(state);
+  renderReportTab(state);
+  renderCommitteeTab(state, handlers.onClaimClick);
+  renderEvidenceTab(state, handlers.onInspectEvidence);
+  renderPortfolioTab(state);
 
   const isBusy = state.uiState === 'queued' || state.uiState === 'running';
-  const heroBtn = el('hero-run-btn');
-  const cmdBtn = el('primary-run-btn');
+  const startBtn = el('primary-run-btn');
   const exportBtn = el('export-audit-btn');
 
-  if (heroBtn) heroBtn.disabled = isBusy;
-  if (cmdBtn) cmdBtn.disabled = isBusy || !state.sessionAuthenticated || !state.selectedCompanyId;
-  if (exportBtn) exportBtn.disabled = !state.activeRunId;
+  if (startBtn) {
+    startBtn.disabled = isBusy || !state.sessionAuthenticated || !state.selectedCompanyId;
+    // Always preserve dominant Lime Green primary CTA when a new run can be started
+    startBtn.classList.add('btn-primary');
+    startBtn.classList.remove('btn-outline');
+    const isRetry = state.uiState === 'failed' || state.uiState === 'partial';
+    setText('primary-run-label', isBusy ? 'Research in progress…' : isRetry ? 'Retry research' : 'Start research');
+  }
+  if (exportBtn) {
+    exportBtn.disabled = !state.activeRunId || isBusy;
+  }
+}
 
-  const isRetry = state.uiState === 'failed' || state.uiState === 'partial';
-  setText('hero-run-label', isRetry ? 'Retry research' : 'Run research');
-  setText('primary-run-label', isRetry ? 'Retry Research' : 'Run Research Committee');
+/* ── Market Shock Laboratory Renderer ─────────────────────────────────────── */
 
-  applyDominantCta(state);
+function renderReadableReasons(containerId, reasons, fallbackText) {
+  const container = el(containerId);
+  if (!container) return;
+  clearChildren(container);
+
+  const list = Array.isArray(reasons) ? reasons.filter(Boolean) : reasons ? [reasons] : [];
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.className = 'body-subtle';
+    p.textContent = fallbackText;
+    container.appendChild(p);
+    return;
+  }
+
+  const ul = document.createElement('ul');
+  ul.className = 'reason-list';
+  for (const r of list) {
+    const li = document.createElement('li');
+    li.textContent = formatReasonCode(r);
+    ul.appendChild(li);
+  }
+  container.appendChild(ul);
+}
+
+export function renderMarketLabPage(state) {
+  renderBanner(state);
+  renderProvenanceNotice(state);
+
+  const noBaseline = el('lab-no-baseline');
+  const labContent = el('lab-workspace-content');
+  const parent = state.shockParentRun;
+  const eligible = isParentShockEligible(parent);
+
+  if (noBaseline) noBaseline.hidden = eligible;
+  if (labContent) labContent.hidden = !eligible;
+
+  if (!eligible) {
+    const msg = el('lab-no-baseline-msg');
+    const authBtn = el('lab-auth-btn');
+    if (authBtn) authBtn.hidden = state.sessionAuthenticated;
+    if (msg) {
+      if (!state.sessionAuthenticated) {
+        msg.textContent = 'Access research first, then select or run a completed baseline report to test market events.';
+      } else if (state.shockParentRunId && !parent) {
+        msg.textContent = 'The requested baseline report could not be loaded for this session.';
+      } else if (parent && !eligible) {
+        msg.textContent = 'This research run is not yet complete. Wait for completion before running a Market Shock test.';
+      } else {
+        msg.textContent = 'Market Shock tests compare an unseen event against a completed baseline research report.';
+      }
+    }
+    return;
+  }
+
+  const companyId = Array.isArray(parent.company_ids) ? parent.company_ids[0] : parent.company_id || 'Baseline subject';
+  const baseForecast = extractPrimaryForecast(parent);
+  setText('lab-baseline-company', companyId);
+  setText('lab-baseline-asof', parent.as_of || '—');
+  setText(
+    'lab-baseline-prob',
+    baseForecast && baseForecast.p != null && String(baseForecast.status || '').toLowerCase() !== 'abstained'
+      ? `${(Number(baseForecast.p) * 100).toFixed(1)}%`
+      : 'Abstained',
+  );
+  const backLink = el('lab-back-to-report');
+  if (backLink && parent.run_id) {
+    backLink.href = `research.html?run_id=${encodeURIComponent(parent.run_id)}`;
+  }
+
+  const input = el('shock-event-input');
+  const hint = el('shock-source-input');
+  const submitBtn = el('submit-shock-btn');
+  const child = state.shockChildRun;
+  const isChildRunning = Boolean(child && isRunActive(child));
+
+  if (input) input.disabled = isChildRunning;
+  if (hint) hint.disabled = isChildRunning;
+  if (submitBtn) {
+    const hasText = Boolean(input && input.value.trim().length > 0);
+    submitBtn.disabled = isChildRunning || !hasText;
+    setText('submit-shock-label', isChildRunning ? 'Evaluating event…' : 'Submit event');
+  }
+
+  const childProgress = el('lab-child-progress');
+  if (childProgress) {
+    childProgress.hidden = !isChildRunning;
+    if (isChildRunning) {
+      setText('lab-child-stage', formatStageLabel(child.stage));
+      setBadge('lab-child-badge', formatRunStatusLabel(child.status), 'active');
+    }
+  }
+
+  const resultsEmpty = el('lab-results-empty');
+  const resultsReady = el('lab-results-ready');
+  const cmp = state.shockComparison;
+
+  if (!cmp) {
+    if (resultsEmpty) resultsEmpty.hidden = isChildRunning;
+    if (resultsReady) resultsReady.hidden = true;
+    if (state.shockComparisonReason) {
+      setText('lab-results-empty-text', formatReasonCode(state.shockComparisonReason));
+    }
+    return;
+  }
+
+  if (resultsEmpty) resultsEmpty.hidden = true;
+  if (resultsReady) resultsReady.hidden = false;
+
+  const comparable = cmp.comparable === true;
+  setBadge('cmp-comparable-badge', comparable ? 'Comparable' : 'Not comparable', comparable ? 'ok' : 'warn');
+
+  const subEv = cmp.submitted_evidence || {};
+  const rawEvStatus = String(subEv.status || subEv.classification || '').toLowerCase();
+  const verdictCard = el('lab-verdict-card');
+  let verdictVariant = 'warn';
+  if (rawEvStatus === 'verified' || rawEvStatus === 'admitted') verdictVariant = 'ok';
+  if (rawEvStatus === 'suspicious' || rawEvStatus === 'contradicted' || rawEvStatus === 'rejected') {
+    verdictVariant = 'danger';
+  }
+  if (verdictCard) {
+    verdictCard.className = `panel verdict-card verdict-card--${verdictVariant}`;
+  }
+  setBadge('cmp-verdict-badge', formatEvidenceStatusLabel(subEv.status || subEv.classification), verdictVariant);
+
+  const subReasons = [];
+  if (subEv.scenario) subReasons.push(`Hypothetical scenario: ${subEv.scenario}`);
+  if (Array.isArray(subEv.reasons)) subReasons.push(...subEv.reasons);
+  renderReadableReasons(
+    'cmp-evidence-detail',
+    subReasons,
+    'Submitted text was screened by the Compliance evidence firewall before reaching the research committee.',
+  );
+
+  const pDelta = cmp.forecast?.probability_delta ?? cmp.forecast_delta?.p_delta ?? cmp.p_delta;
+  setText(
+    'cmp-prob',
+    !comparable
+      ? 'Not comparable'
+      : pDelta != null
+        ? `${Number(pDelta) >= 0 ? '+' : ''}${(Number(pDelta) * 100).toFixed(2)} pp`
+        : 'Unavailable',
+  );
+
+  const stressDelta =
+    cmp.stress?.worst_loss_delta_paise ?? cmp.stress_delta?.worst_loss_delta_paise ?? cmp.worst_loss_delta_paise;
+  setText('cmp-stress', !comparable ? 'Not comparable' : stressDelta != null ? formatPaise(stressDelta) : 'Unavailable');
+
+  const thesisNote =
+    cmp.thesis?.child?.thesis_inference ||
+    cmp.thesis_comparison?.summary ||
+    (cmp.thesis?.judge_gate_disagreement ? 'Judge gate disagreement recorded' : null) ||
+    'Recorded in research audit';
+  setText('cmp-thesis', thesisNote);
+
+  renderReadableReasons(
+    'cmp-reason-note',
+    Array.isArray(cmp.reasons) && cmp.reasons.length ? cmp.reasons : cmp.reason ? [cmp.reason] : [],
+    'Controlled replay comparison completed.',
+  );
+
+  const inv = cmp.invariants || cmp.numerical_invariants || {};
+  const invHeld = inv.numerical_invariance_held === true;
+  const invKnown = typeof inv.numerical_invariance_held === 'boolean';
+
+  setBadge(
+    'invariant-status',
+    !invKnown ? 'Unavailable' : invHeld ? 'Decision integrity verified' : 'Numerical change detected',
+    !invKnown ? 'neutral' : invHeld ? 'ok' : 'warn',
+  );
+  setText(
+    'invariant-summary',
+    !invKnown
+      ? 'Backend did not return a confirmed numerical invariance verdict for this comparison.'
+      : invHeld
+        ? 'Verified by backend: quantitative forecast and risk outputs remained unchanged under controlled replay.'
+        : 'Backend detected a numerical change between baseline and event-replay outputs.',
+  );
+
+  const snapParent = cmp.hashes?.snapshot_hash?.parent || cmp.hashes?.parent_snapshot_hash || '—';
+  const snapChild = cmp.hashes?.snapshot_hash?.child || cmp.hashes?.child_snapshot_hash || '—';
+  const featHash = cmp.hashes?.feature_hash?.parent || cmp.hashes?.feature_hash || '—';
+  const polHash = cmp.hashes?.policy_hash?.parent || cmp.hashes?.policy_hash || '—';
+  setText('invariant-parent', `${cmp.parent_id || parent.run_id || '—'} · ${snapParent}`);
+  setText('invariant-child', `${cmp.child_id || state.shockChildRunId || '—'} · ${snapChild}`);
+  setText('invariant-policy', `Feature: ${featHash} · Policy: ${polHash}`);
+
+  // Exact raw technical reason codes retained inside expandable technical audit section
+  const rawCodes = [
+    ...(Array.isArray(inv.reasons) ? inv.reasons : inv.reason ? [inv.reason] : []),
+    ...(Array.isArray(cmp.reasons) ? cmp.reasons : cmp.reason ? [cmp.reason] : []),
+    ...(Array.isArray(subEv.reasons) ? subEv.reasons : []),
+  ];
+  const uniqueCodes = [...new Set(rawCodes.filter(Boolean))];
+  setText('invariant-reasons', uniqueCodes.length ? uniqueCodes.join(' · ') : '—');
+}
+
+export function renderProgressStepsMarkup() {
+  const list = el('progress-stages');
+  if (!list || list.children.length > 0) return;
+  PROGRESS_STEPS.forEach((step, idx) => {
+    const li = document.createElement('li');
+    li.className = 'stage-step';
+    li.dataset.stepIndex = String(idx);
+    li.textContent = step.label;
+    list.appendChild(li);
+  });
 }

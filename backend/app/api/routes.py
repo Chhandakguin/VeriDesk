@@ -532,6 +532,8 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "stage": run.stage,
         "progress": stage_progress,
         "as_of": run.as_of.isoformat(),
+        "created_at": run.created_at.isoformat(),
+        "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         "mode": {"data_mode": run.data_mode, "model_mode": run.model_mode},
         "errors": run.error.model_dump(mode="json") if run.error else None,
         "usage": bundle.get("usage"),

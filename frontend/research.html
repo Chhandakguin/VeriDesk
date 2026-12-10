@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Research Workspace — VeriDesk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/layout.css">
+  <link rel="stylesheet" href="css/research.css">
+  <link rel="stylesheet" href="css/responsive.css">
+</head>
+<body data-page="research">
+  <a href="#main-content" class="skip-link">Skip to research workspace</a>
+
+  <div class="app-shell">
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <a href="index.html" class="brand-wordmark">VeriDesk</a>
+
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="research.html" class="nav-link" aria-current="page">Research</a>
+          <a id="nav-market-lab-link" href="market-lab.html" class="nav-link">Market Lab</a>
+          <a href="methodology.html" class="nav-link">Methodology</a>
+          <a href="about.html" class="nav-link">About</a>
+        </nav>
+
+        <div class="header-actions">
+          <button id="auth-open-btn" type="button" class="btn btn-outline btn-sm">Access research</button>
+          <button
+            id="mobile-menu-btn"
+            type="button"
+            class="btn-icon mobile-menu-btn"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-nav-panel"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="mobile-nav-panel" class="mobile-nav-panel" hidden>
+        <nav class="mobile-nav-list" aria-label="Mobile navigation">
+          <a href="research.html" class="mobile-nav-link" aria-current="page">Research</a>
+          <a id="mobile-market-lab-link" href="market-lab.html" class="mobile-nav-link">Market Lab</a>
+          <a href="methodology.html" class="mobile-nav-link">Methodology</a>
+          <a href="about.html" class="mobile-nav-link">About</a>
+          <button id="auth-open-mobile-btn" type="button" class="btn btn-outline btn-sm mt-2">Access research</button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" class="page-main">
+      <section class="page-intro">
+        <div class="container page-intro-inner">
+          <div class="page-intro-copy">
+            <h1 class="page-title">Research Workspace</h1>
+            <div class="provenance-notice">
+              <span id="provenance-data-text">Educational research and paper simulation only.</span>
+              <span class="provenance-sep" aria-hidden="true">·</span>
+              <span id="provenance-model-text"></span>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button id="export-audit-btn" type="button" class="btn btn-outline btn-sm" disabled>
+              Download research records
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="container workspace-shell">
+        <!-- SIDEBAR / TAB NAVIGATION -->
+        <aside class="workspace-sidebar" aria-label="Research workspace sections">
+          <div class="sidebar-nav" role="tablist" aria-label="Research views">
+            <button type="button" role="tab" aria-selected="true" data-tab="overview" class="sidebar-tab">
+              <span>Overview</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-tab="report" class="sidebar-tab">
+              <span>Research report</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-tab="committee" class="sidebar-tab">
+              <span>AI committee</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-tab="evidence" class="sidebar-tab">
+              <span>Evidence centre</span>
+              <span id="tab-evidence-count" class="sidebar-tab-count"></span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-tab="portfolio" class="sidebar-tab">
+              <span>Paper portfolio</span>
+            </button>
+          </div>
+
+          <div class="sidebar-divider"></div>
+
+          <div class="sidebar-actions">
+            <a id="sidebar-market-lab-link" href="market-lab.html" class="btn btn-ghost btn-sm btn-full">
+              Open Market Lab →
+            </a>
+          </div>
+        </aside>
+
+        <!-- WORKSPACE CONTENT -->
+        <div class="workspace-content">
+          <!-- ACTIONABLE BANNER (strictly hidden unless non-empty message exists) -->
+          <div id="global-banner" class="banner" role="alert" aria-live="assertive" hidden>
+            <div class="banner-body">
+              <strong id="global-banner-title" class="banner-title"></strong>
+              <p id="global-banner-message" class="banner-message"></p>
+              <p id="global-banner-meta" class="banner-meta tech-mono" hidden></p>
+            </div>
+            <button id="banner-retry-btn" type="button" class="btn btn-outline btn-sm" hidden>Retry research</button>
+          </div>
+
+          <!-- TAB 1: OVERVIEW -->
+          <section class="workspace-panel" data-panel="overview" aria-label="Research overview">
+            <!-- Initiation / Company Selector -->
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Select a company to research</h2>
+                  <p class="panel-subtitle">Choose from permitted companies to run the independent committee and risk engine.</p>
+                </div>
+                <div id="workspace-auth-prompt" hidden>
+                  <button id="inline-auth-btn" type="button" class="btn btn-primary btn-sm">Access research</button>
+                </div>
+              </div>
+
+              <div class="command-card">
+                <div class="field-group">
+                  <label for="company-select" class="field-label">Company</label>
+                  <select id="company-select" class="input" disabled>
+                    <option value="">Access research to load available companies…</option>
+                  </select>
+                </div>
+
+                <div class="field-group">
+                  <span class="meta-label">Data as of</span>
+                  <div id="cmd-asof" class="readonly-well">—</div>
+                </div>
+
+                <div class="field-group">
+                  <span class="meta-label">Benchmark</span>
+                  <div id="cmd-benchmark" class="readonly-well">—</div>
+                </div>
+
+                <button id="primary-run-btn" type="button" class="btn btn-primary" disabled>
+                  <span id="primary-run-label">Start research</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- CONTEXTUAL PROGRESS COMPONENT (Hidden when idle) -->
+            <section id="progress-card" class="progress-card" aria-live="polite" hidden>
+              <div class="progress-header">
+                <div>
+                  <span class="meta-label">Current stage</span>
+                  <h2 id="progress-title" class="panel-title mt-1">Preparing research</h2>
+                </div>
+                <span id="progress-status-badge" class="badge badge--active">In progress</span>
+              </div>
+
+              <ol id="progress-stages" class="progress-stages" aria-label="Research progress stages"></ol>
+
+              <details class="disclosure-box">
+                <summary class="disclosure-summary">Research details</summary>
+                <div class="disclosure-content telemetry-grid">
+                  <div>
+                    <span class="meta-label">Run ID</span>
+                    <p id="tel-run-id" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Status</span>
+                    <p id="tel-status" class="meta-value mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Stage</span>
+                    <p id="tel-stage" class="meta-value mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Model</span>
+                    <p id="tel-model" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Token usage</span>
+                    <p id="tel-tokens" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Elapsed</span>
+                    <p id="tel-elapsed" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <!-- INITIAL EMPTY STATE (Shown before any run begins) -->
+            <section id="overview-empty-state" class="empty-state-card">
+              <h2 class="editorial-subhead">No research report loaded yet</h2>
+              <p class="body-copy">
+                Select a company above and press <strong>Start research</strong> to begin an autonomous institutional review. Nothing is pre-populated or simulated until the backend completes each stage.
+              </p>
+              <ol class="empty-state-steps">
+                <li>Compliance verifies incoming sources and quarantines unverified claims.</li>
+                <li>Fundamental, Market, and Quantitative analysts examine the evidence independently and cross-examine each other.</li>
+                <li>The Chief Research Officer synthesizes the thesis while preserving disagreement.</li>
+                <li>Deterministic forecasting and the independent Risk Engine evaluate the illustrative paper portfolio.</li>
+              </ol>
+            </section>
+
+            <!-- COMPLETED RUN SUMMARY SNAPSHOT (Shown once run finishes) -->
+            <section id="overview-run-summary" class="panel" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2 id="overview-subject" class="editorial-subhead">—</h2>
+                  <p id="overview-asof" class="panel-subtitle">—</p>
+                </div>
+                <span id="overview-status-badge" class="badge badge--ok">Completed</span>
+              </div>
+
+              <div class="overview-snapshot-grid">
+                <div class="snapshot-card">
+                  <span class="meta-label">Deterministic forecast</span>
+                  <span id="snap-forecast" class="snapshot-val">—</span>
+                  <span id="snap-forecast-sub" class="body-subtle">—</span>
+                </div>
+                <div class="snapshot-card">
+                  <span class="meta-label">Evidence ledger</span>
+                  <span id="snap-evidence" class="snapshot-val">—</span>
+                  <span id="snap-evidence-sub" class="body-subtle">—</span>
+                </div>
+                <div class="snapshot-card">
+                  <span class="meta-label">Paper portfolio risk</span>
+                  <span id="snap-risk" class="snapshot-val">—</span>
+                  <span id="snap-risk-sub" class="body-subtle">—</span>
+                </div>
+              </div>
+
+              <div class="header-actions mt-2">
+                <button type="button" class="btn btn-outline btn-sm" data-goto-tab="report">Read research report</button>
+                <button type="button" class="btn btn-outline btn-sm" data-goto-tab="committee">Inspect AI committee</button>
+                <a id="overview-market-lab-link" href="market-lab.html" class="btn btn-outline btn-sm" hidden>
+                  Test event in Market Lab
+                </a>
+              </div>
+
+              <details class="disclosure-box mt-2">
+                <summary class="disclosure-summary">Research details</summary>
+                <div class="disclosure-content telemetry-grid">
+                  <div>
+                    <span class="meta-label">Run ID</span>
+                    <p id="ov-tel-run-id" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Model</span>
+                    <p id="ov-tel-model" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Token usage</span>
+                    <p id="ov-tel-tokens" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Execution duration</span>
+                    <p id="ov-tel-elapsed" class="meta-value tech-mono mt-1">—</p>
+                  </div>
+                </div>
+              </details>
+            </section>
+          </section>
+
+          <!-- TAB 2: RESEARCH REPORT -->
+          <section class="workspace-panel" data-panel="report" aria-label="Research report" hidden>
+            <div id="report-empty" class="empty-state-card">
+              <h2 class="editorial-subhead">Research report not yet generated</h2>
+              <p class="body-copy">Start a research run from Overview to generate the plain-language investor brief and deterministic forecast.</p>
+              <button type="button" class="btn btn-outline btn-sm" data-goto-tab="overview">Back to Overview</button>
+            </div>
+
+            <div id="report-content" class="grid-12" hidden>
+              <article class="panel col-span-7">
+                <header class="panel-header">
+                  <h2 class="panel-title">Plain-language investor brief</h2>
+                  <span id="brief-status-tag" class="badge badge--neutral">—</span>
+                </header>
+                <dl class="brief-list">
+                  <div class="brief-row">
+                    <dt class="brief-term">What is known</dt>
+                    <dd id="brief-known" class="brief-desc">—</dd>
+                  </div>
+                  <div class="brief-row">
+                    <dt class="brief-term">Strongest opposing view</dt>
+                    <dd id="brief-opposing" class="brief-desc">—</dd>
+                  </div>
+                  <div class="brief-row">
+                    <dt class="brief-term">What remains uncertain</dt>
+                    <dd id="brief-uncertain" class="brief-desc">—</dd>
+                  </div>
+                  <div class="brief-row">
+                    <dt class="brief-term">What could invalidate the thesis</dt>
+                    <dd id="brief-invalidate" class="brief-desc">—</dd>
+                  </div>
+                  <div class="brief-row">
+                    <dt class="brief-term">Financial glossary</dt>
+                    <dd id="brief-glossary" class="brief-desc">—</dd>
+                  </div>
+                </dl>
+              </article>
+
+              <article class="panel panel--authority col-span-5">
+                <header class="panel-header">
+                  <h2 class="panel-title">Deterministic forecast</h2>
+                  <span id="forecast-state-badge" class="badge badge--neutral">—</span>
+                </header>
+
+                <div class="forecast-readout">
+                  <span id="forecast-prob" class="display-num">—</span>
+                  <span id="forecast-eligibility-note" class="forecast-note">—</span>
+                </div>
+
+                <p id="forecast-event" class="body-copy">—</p>
+
+                <div class="prob-bar-wrap" aria-label="Forecast probability scale">
+                  <div class="prob-bar-track">
+                    <div id="forecast-bar-fill" class="prob-bar-fill" style="width: 0%;"></div>
+                    <div class="prob-marker prob-marker--50" title="50% reference"></div>
+                    <div class="prob-marker prob-marker--55" title="55% policy heuristic"></div>
+                  </div>
+                  <div class="prob-bar-labels">
+                    <span>0%</span>
+                    <span>50% ref · 55% threshold</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+
+                <div id="forecast-abstain-box" class="callout" hidden>
+                  <strong class="callout-title">Forecast abstained</strong>
+                  <p id="forecast-abstain-reason" class="callout-text">—</p>
+                </div>
+
+                <dl class="meta-grid-2">
+                  <div>
+                    <dt class="meta-label">Historical sample</dt>
+                    <dd id="forecast-sample" class="meta-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Target session date</dt>
+                    <dd id="forecast-date" class="meta-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Benchmark</dt>
+                    <dd id="forecast-benchmark" class="meta-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Method version</dt>
+                    <dd id="forecast-method" class="meta-value">—</dd>
+                  </div>
+                </dl>
+              </article>
+            </div>
+          </section>
+
+          <!-- TAB 3: AI COMMITTEE -->
+          <section class="workspace-panel" data-panel="committee" aria-label="AI research committee" hidden>
+            <div id="committee-empty" class="empty-state-card">
+              <h2 class="editorial-subhead">Committee deliberations not yet recorded</h2>
+              <p class="body-copy">Start a research run from Overview to inspect independent analyst memos, cross-examination challenges, and the Chief Research Officer’s assessment.</p>
+              <button type="button" class="btn btn-outline btn-sm" data-goto-tab="overview">Back to Overview</button>
+            </div>
+
+            <div id="committee-content" class="workspace-panel" hidden>
+              <div class="grid-3">
+                <article class="panel agent-card">
+                  <header class="panel-header">
+                    <div>
+                      <h2 class="panel-title">Fundamental Analyst</h2>
+                      <p class="agent-subrole">Negative-space intelligence</p>
+                    </div>
+                    <span id="stance-fundamental" class="badge badge--neutral">—</span>
+                  </header>
+                  <div class="agent-body">
+                    <div>
+                      <span class="meta-label">Evidence-supported findings</span>
+                      <p id="findings-fundamental" class="body-copy mt-1">—</p>
+                    </div>
+                    <div>
+                      <span class="meta-label">Uncertainty</span>
+                      <p id="uncertainty-fundamental" class="body-subtle mt-1">—</p>
+                    </div>
+                  </div>
+                  <footer class="agent-footer">
+                    <div id="claims-fundamental" class="claim-chips" aria-label="Fundamental supporting claims"></div>
+                  </footer>
+                </article>
+
+                <article class="panel agent-card">
+                  <header class="panel-header">
+                    <div>
+                      <h2 class="panel-title">Market Analyst</h2>
+                      <p class="agent-subrole">Narrative intelligence</p>
+                    </div>
+                    <span id="stance-market" class="badge badge--neutral">—</span>
+                  </header>
+                  <div class="agent-body">
+                    <div>
+                      <span class="meta-label">Evidence-supported findings</span>
+                      <p id="findings-market" class="body-copy mt-1">—</p>
+                    </div>
+                    <div>
+                      <span class="meta-label">Uncertainty</span>
+                      <p id="uncertainty-market" class="body-subtle mt-1">—</p>
+                    </div>
+                  </div>
+                  <footer class="agent-footer">
+                    <div id="claims-market" class="claim-chips" aria-label="Market supporting claims"></div>
+                  </footer>
+                </article>
+
+                <article class="panel agent-card">
+                  <header class="panel-header">
+                    <div>
+                      <h2 class="panel-title">Quantitative Analyst</h2>
+                      <p class="agent-subrole">Statistical &amp; probabilistic intelligence</p>
+                    </div>
+                    <span id="stance-quant" class="badge badge--neutral">—</span>
+                  </header>
+                  <div class="agent-body">
+                    <div>
+                      <span class="meta-label">Evidence-supported findings</span>
+                      <p id="findings-quant" class="body-copy mt-1">—</p>
+                    </div>
+                    <div>
+                      <span class="meta-label">Uncertainty</span>
+                      <p id="uncertainty-quant" class="body-subtle mt-1">—</p>
+                    </div>
+                  </div>
+                  <footer class="agent-footer">
+                    <div id="claims-quant" class="claim-chips" aria-label="Quantitative supporting claims"></div>
+                  </footer>
+                </article>
+              </div>
+
+              <section class="panel">
+                <h2 class="panel-title">Ring cross-examination</h2>
+                <div class="grid-3">
+                  <div class="sub-panel">
+                    <span class="field-label">Fundamental challenges Market</span>
+                    <p id="cross-f-m" class="body-subtle mt-1">—</p>
+                    <p id="cross-f-m-unresolved" class="body-subtle mt-1"></p>
+                  </div>
+                  <div class="sub-panel">
+                    <span class="field-label">Market challenges Quantitative</span>
+                    <p id="cross-m-q" class="body-subtle mt-1">—</p>
+                    <p id="cross-m-q-unresolved" class="body-subtle mt-1"></p>
+                  </div>
+                  <div class="sub-panel">
+                    <span class="field-label">Quantitative challenges Fundamental</span>
+                    <p id="cross-q-f" class="body-subtle mt-1">—</p>
+                    <p id="cross-q-f-unresolved" class="body-subtle mt-1"></p>
+                  </div>
+                </div>
+              </section>
+
+              <article class="panel panel--cro">
+                <header class="panel-header">
+                  <div>
+                    <h2 class="panel-title">Chief Research Officer assessment</h2>
+                    <p class="panel-subtitle">Cannot override Compliance screening, deterministic forecasts, or Risk Management limits.</p>
+                  </div>
+                </header>
+                <p id="cro-thesis" class="cro-thesis">—</p>
+                <div class="grid-3 mt-2">
+                  <div>
+                    <span class="meta-label">Conflict resolutions</span>
+                    <p id="cro-resolutions" class="body-copy mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Preserved disagreement</span>
+                    <p id="cro-disagreement" class="body-copy mt-1">—</p>
+                  </div>
+                  <div>
+                    <span class="meta-label">Accepted evidence references</span>
+                    <div id="cro-refs" class="claim-chips mt-2"></div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- TAB 4: EVIDENCE CENTRE -->
+          <section class="workspace-panel" data-panel="evidence" aria-label="Evidence centre" hidden>
+            <div id="evidence-empty" class="empty-state-card">
+              <h2 class="editorial-subhead">Evidence ledger is empty</h2>
+              <p class="body-copy">Start a research run from Overview to inspect admitted sources, quarantined claims, origin clusters, and permitted passages.</p>
+              <button type="button" class="btn btn-outline btn-sm" data-goto-tab="overview">Back to Overview</button>
+            </div>
+
+            <div id="evidence-content" class="panel panel--authority" hidden>
+              <header class="panel-header">
+                <div>
+                  <h2 class="panel-title">Evidence verification ledger</h2>
+                  <p class="panel-subtitle">Admitted and quarantined claims screened by Compliance before analyst review.</p>
+                </div>
+                <div class="provenance-notice">
+                  <span>Admitted: <strong id="fw-admitted-count">0</strong></span>
+                  <span class="provenance-sep" aria-hidden="true">·</span>
+                  <span>Quarantined / Excluded: <strong id="fw-quarantined-count">0</strong></span>
+                </div>
+              </header>
+
+              <div class="filter-tabs" role="tablist" aria-label="Evidence status filter">
+                <button type="button" role="tab" aria-selected="true" data-filter="all" class="filter-btn filter-btn--active">All</button>
+                <button type="button" role="tab" aria-selected="false" data-filter="admitted" class="filter-btn">Admitted</button>
+                <button type="button" role="tab" aria-selected="false" data-filter="excluded" class="filter-btn">Quarantined / Excluded</button>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table" aria-label="Evidence verification table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Claim &amp; Audit Reference</th>
+                      <th scope="col">Verification</th>
+                      <th scope="col">Screening Note</th>
+                      <th scope="col">Source</th>
+                    </tr>
+                  </thead>
+                  <tbody id="firewall-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 5: PAPER PORTFOLIO -->
+          <section class="workspace-panel" data-panel="portfolio" aria-label="Paper portfolio and risk engine" hidden>
+            <div id="portfolio-empty" class="empty-state-card">
+              <h2 class="editorial-subhead">Paper portfolio evaluation not yet available</h2>
+              <p class="body-copy">Start a research run from Overview to view the independent Risk Engine’s virtual NAV, cash allocation, caps, and stress tests.</p>
+              <button type="button" class="btn btn-outline btn-sm" data-goto-tab="overview">Back to Overview</button>
+            </div>
+
+            <div id="portfolio-content" class="workspace-panel" hidden>
+              <article class="panel panel--authority">
+                <header class="panel-header">
+                  <div>
+                    <h2 class="panel-title">Independent paper portfolio &amp; risk engine</h2>
+                    <p class="panel-subtitle">Static illustrative paper simulation only; not executed trades or investment advice.</p>
+                  </div>
+                  <span id="risk-state-badge" class="badge badge--neutral">—</span>
+                </header>
+
+                <div id="risk-abstain-callout" class="callout" hidden>
+                  <strong class="callout-title">Forecast abstained</strong>
+                  <p class="callout-text">No probability was committed for this subject, so no fresh paper allocation was requested. Abstention is distinct from a Risk Engine veto.</p>
+                </div>
+
+                <div id="risk-veto-callout" class="callout callout--danger" hidden>
+                  <strong class="callout-title">Risk Engine restriction active</strong>
+                  <p id="risk-veto-reason" class="callout-text">—</p>
+                </div>
+
+                <dl class="kpi-grid-3">
+                  <div>
+                    <dt class="meta-label">Virtual NAV</dt>
+                    <dd id="risk-nav" class="kpi-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Cash allocation</dt>
+                    <dd id="risk-cash" class="kpi-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Drawdown</dt>
+                    <dd id="risk-drawdown" class="kpi-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Position / sector caps</dt>
+                    <dd id="risk-limits" class="kpi-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Simulated fees</dt>
+                    <dd id="risk-fees" class="kpi-value">—</dd>
+                  </div>
+                  <div>
+                    <dt class="meta-label">Worst stress loss</dt>
+                    <dd id="risk-stress" class="kpi-value">—</dd>
+                  </div>
+                </dl>
+
+                <div>
+                  <div class="alloc-bar-header">
+                    <span>Illustrative equity vs. cash</span>
+                    <span id="risk-alloc-label" class="num">—</span>
+                  </div>
+                  <div class="prob-bar-track">
+                    <div id="risk-alloc-bar" class="prob-bar-fill" style="width: 0%;"></div>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 class="panel-title mt-2">Illustrative paper positions</h3>
+                  <div class="table-wrap mt-2">
+                    <table class="data-table" aria-label="Illustrative paper positions">
+                      <thead>
+                        <tr>
+                          <th scope="col">Company</th>
+                          <th scope="col">Shares</th>
+                          <th scope="col">Illustrative value</th>
+                          <th scope="col">Weight</th>
+                        </tr>
+                      </thead>
+                      <tbody id="positions-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 class="panel-title mt-2">Deterministic stress tests</h3>
+                  <div class="table-wrap mt-2">
+                    <table class="data-table" aria-label="Portfolio stress-test scenarios">
+                      <thead>
+                        <tr>
+                          <th scope="col">Scenario</th>
+                          <th scope="col">Simulated loss</th>
+                          <th scope="col">Post-shock NAV</th>
+                          <th scope="col">Budget check</th>
+                        </tr>
+                      </thead>
+                      <tbody id="stress-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <details class="disclosure-box">
+                  <summary class="disclosure-summary">Policy &amp; portfolio integrity hashes</summary>
+                  <div class="disclosure-content grid-2">
+                    <div>
+                      <span class="meta-label">Policy hash</span>
+                      <p id="risk-policy-hash" class="meta-value tech-mono mt-1">—</p>
+                    </div>
+                    <div>
+                      <span class="meta-label">Positions hash</span>
+                      <p id="risk-positions-hash" class="meta-value tech-mono mt-1">—</p>
+                    </div>
+                  </div>
+                </details>
+              </article>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a href="index.html" class="brand-wordmark">VeriDesk</a>
+            <p class="footer-tagline">Intelligence, verified.</p>
+            <p class="footer-disclaimer">
+              Educational financial research and paper simulation only. VeriDesk does not provide personalized investment advice, SEBI-registered recommendations, or brokerage execution.
+            </p>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Explore</h2>
+            <ul class="footer-links">
+              <li><a href="research.html">Research</a></li>
+              <li><a href="market-lab.html">Market Lab</a></li>
+              <li><a href="methodology.html">Methodology</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Transparency</h2>
+            <ul class="footer-links">
+              <li><a href="about.html">About</a></li>
+              <li><a href="about.html#data-sources">Data sources</a></li>
+              <li><a href="about.html#research-policy">Research policy</a></li>
+              <li><a href="about.html#limitations">Limitations</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>© 2026 VeriDesk.</span>
+          <span>Autonomous institutional research · Paper simulation only</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- FRIENDLY AUTHENTICATION DIALOG (Preserves HttpOnly pw_session cookie) -->
+    <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
+      <div class="modal-header">
+        <h2 id="auth-dialog-title" class="modal-title">Access research</h2>
+        <button id="auth-close-btn" type="button" class="btn-icon" aria-label="Close dialog">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div id="auth-session-view" hidden>
+        <p class="body-subtle">
+          Your browser holds an active, server-issued HttpOnly session cookie scoped to this research session.
+        </p>
+        <dl class="session-info-list mt-4">
+          <div class="session-info-row">
+            <dt>Status</dt>
+            <dd id="session-info-status">Active</dd>
+          </div>
+          <div class="session-info-row">
+            <dt>Active dataset</dt>
+            <dd id="session-info-mode">—</dd>
+          </div>
+          <div class="session-info-row">
+            <dt>Session scope</dt>
+            <dd id="session-info-scope" class="tech-mono">—</dd>
+          </div>
+        </dl>
+        <button id="auth-switch-btn" type="button" class="btn btn-outline btn-full mt-6">
+          Switch access code or dataset
+        </button>
+      </div>
+
+      <div id="auth-form-view">
+        <p class="body-subtle">
+          Enter the demonstration access code to unlock permitted companies and start research runs.
+        </p>
+        <form id="auth-form" class="shock-form mt-4" autocomplete="off">
+          <div class="field-group">
+            <label for="auth-passcode" class="field-label">Demo access code</label>
+            <input id="auth-passcode" name="passcode" type="password" required autocomplete="off" placeholder="Enter access code" class="input">
+          </div>
+          <div class="field-group">
+            <label for="auth-mode" class="field-label">Dataset</label>
+            <select id="auth-mode" name="mode" class="input">
+              <option value="fixture">Fictional demonstration data</option>
+              <option value="real">Rights-cleared market data</option>
+            </select>
+          </div>
+          <p id="auth-error" class="field-error" role="alert" hidden></p>
+          <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">Continue</button>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- EVIDENCE PASSAGE DRAWER -->
+    <dialog id="evidence-drawer" class="drawer" aria-labelledby="evidence-drawer-title">
+      <header class="drawer-header">
+        <div>
+          <h2 id="evidence-drawer-title" class="panel-title">Evidence passage</h2>
+          <p id="drawer-source-id" class="body-subtle tech-mono mt-1">—</p>
+        </div>
+        <button id="close-drawer-btn" type="button" aria-label="Close evidence drawer" class="btn-icon">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </header>
+      <div class="drawer-body">
+        <div id="drawer-loading" class="body-subtle" hidden>Loading permitted passage…</div>
+        <div id="drawer-error" class="field-error" role="alert" hidden></div>
+
+        <div>
+          <span class="meta-label">Permitted source excerpt</span>
+          <blockquote id="drawer-excerpt" class="excerpt-quote mt-2">
+            Select an evidence item or claim reference to inspect its verified passage.
+          </blockquote>
+        </div>
+
+        <dl class="drawer-meta-list">
+          <div class="drawer-meta-row">
+            <dt>Passage locator</dt>
+            <dd id="drawer-locator">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Origin cluster</dt>
+            <dd id="drawer-origin">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Published</dt>
+            <dd id="drawer-pub-time">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Retrieved</dt>
+            <dd id="drawer-ret-time">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Compliance flags</dt>
+            <dd id="drawer-flags">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Verification status</dt>
+            <dd id="drawer-compliance">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Validated source URL</dt>
+            <dd id="drawer-link">—</dd>
+          </div>
+        </dl>
+      </div>
+    </dialog>
+
+    <!-- RESEARCH RECORDS EXPORT DIALOG -->
+    <dialog id="audit-dialog" class="modal modal--wide" aria-labelledby="audit-dialog-title">
+      <div class="modal-header">
+        <h2 id="audit-dialog-title" class="modal-title">Research records</h2>
+        <div class="modal-actions">
+          <button id="download-audit-btn" type="button" class="btn btn-primary btn-sm" hidden>Download JSON</button>
+          <button id="close-audit-btn" type="button" aria-label="Close research records" class="btn-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <pre id="audit-json-content" class="audit-pre tech-mono">No research records loaded.</pre>
+    </dialog>
+  </div>
+
+  <script type="module" src="js/shared.js"></script>
+  <script type="module" src="js/research.js"></script>
+</body>
+</html>

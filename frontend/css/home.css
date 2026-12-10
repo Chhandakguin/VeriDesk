@@ -1,0 +1,203 @@
+/* VeriDesk Homepage Styles — Full-Viewport Editorial Hero, 3 Pillars, Philosophy & Flow */
+
+.home-hero {
+  position: relative;
+  min-height: calc(100vh - 72px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--midnight-black);
+  background-image:
+    radial-gradient(ellipse 46% 36% at 50% 62%, rgba(198, 244, 50, 0.16) 0%, rgba(198, 244, 50, 0.05) 46%, transparent 76%),
+    radial-gradient(ellipse 68% 48% at 50% 18%, rgba(255, 255, 255, 0.06) 0%, transparent 70%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.028) 0px,
+      rgba(255, 255, 255, 0.028) 1px,
+      transparent 1px,
+      transparent 44px
+    );
+  border-bottom: 1px solid var(--outline-variant);
+  padding-block: var(--space-16);
+}
+
+.home-hero-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-8);
+}
+
+.hero-headline {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--text-hero);
+  line-height: var(--leading-hero);
+  letter-spacing: -0.025em;
+  font-weight: 400;
+  color: var(--pure-white);
+}
+
+.hero-subtitle {
+  margin: 0;
+  max-width: 56ch;
+  font-size: clamp(1.0625rem, 1.5vw, 1.25rem);
+  line-height: 1.6;
+  color: var(--on-surface-variant);
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding-top: var(--space-2);
+}
+
+/* ── Below-the-Fold Sections ──────────────────────────────────────────────── */
+
+.home-section {
+  padding-block: var(--space-20);
+  border-bottom: 1px solid var(--outline-variant);
+}
+
+.home-section--last {
+  border-bottom: 0;
+}
+
+.home-section-head {
+  max-width: 64ch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-10);
+}
+
+.pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.pillar-card {
+  background: var(--surface-container);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  padding: var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.pillar-card:hover {
+  border-color: var(--outline-strong);
+}
+
+.pillar-card--center {
+  border-color: var(--outline);
+}
+
+.pillar-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 2rem;
+  line-height: 1.12;
+  font-weight: 400;
+  color: var(--pure-white);
+}
+
+.pillar-lead {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--on-surface);
+}
+
+.pillar-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* Institutional Philosophy Statement */
+
+.philosophy-band {
+  background: var(--surface-elevated);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-lg);
+  padding: var(--space-12) var(--space-10);
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: var(--space-10);
+  align-items: center;
+}
+
+.philosophy-quote {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: clamp(1.875rem, 3vw, 2.75rem);
+  line-height: 1.16;
+  color: var(--pure-white);
+  font-weight: 400;
+}
+
+.philosophy-points {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* How VeriDesk Works Flow */
+
+.workflow-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.workflow-step {
+  background: var(--surface-container);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.workflow-num {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.workflow-title {
+  margin: 0;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--pure-white);
+  line-height: 1.35;
+}
+
+.workflow-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.home-cta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding-top: var(--space-10);
+}

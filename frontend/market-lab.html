@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Market Shock Laboratory — VeriDesk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/layout.css">
+  <link rel="stylesheet" href="css/market-lab.css">
+  <link rel="stylesheet" href="css/responsive.css">
+</head>
+<body data-page="market-lab">
+  <a href="#main-content" class="skip-link">Skip to Market Shock Laboratory</a>
+
+  <div class="app-shell">
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <a href="index.html" class="brand-wordmark">VeriDesk</a>
+
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="research.html" class="nav-link">Research</a>
+          <a href="market-lab.html" class="nav-link" aria-current="page">Market Lab</a>
+          <a href="methodology.html" class="nav-link">Methodology</a>
+          <a href="about.html" class="nav-link">About</a>
+        </nav>
+
+        <div class="header-actions">
+          <button id="auth-open-btn" type="button" class="btn btn-outline btn-sm">Access research</button>
+          <button
+            id="mobile-menu-btn"
+            type="button"
+            class="btn-icon mobile-menu-btn"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-nav-panel"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="mobile-nav-panel" class="mobile-nav-panel" hidden>
+        <nav class="mobile-nav-list" aria-label="Mobile navigation">
+          <a href="research.html" class="mobile-nav-link">Research</a>
+          <a href="market-lab.html" class="mobile-nav-link" aria-current="page">Market Lab</a>
+          <a href="methodology.html" class="mobile-nav-link">Methodology</a>
+          <a href="about.html" class="mobile-nav-link">About</a>
+          <button id="auth-open-mobile-btn" type="button" class="btn btn-outline btn-sm mt-2">Access research</button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" class="page-main">
+      <section class="page-intro">
+        <div class="container page-intro-inner">
+          <div class="page-intro-copy">
+            <h1 class="page-title">Market Shock Laboratory</h1>
+            <p class="lead-copy">
+              Test how VeriDesk responds to unseen market events, unverified rumors, or adversarial text under controlled replay.
+            </p>
+            <div class="provenance-notice">
+              <span id="provenance-data-text">Educational research and paper simulation only.</span>
+              <span class="provenance-sep" aria-hidden="true">·</span>
+              <span id="provenance-model-text"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="container lab-main">
+        <!-- ACTIONABLE BANNER (hidden unless non-empty message exists) -->
+        <div id="global-banner" class="banner" role="alert" aria-live="assertive" hidden>
+          <div class="banner-body">
+            <strong id="global-banner-title" class="banner-title"></strong>
+            <p id="global-banner-message" class="banner-message"></p>
+            <p id="global-banner-meta" class="banner-meta tech-mono" hidden></p>
+          </div>
+          <button id="banner-retry-btn" type="button" class="btn btn-outline btn-sm" hidden>Retry</button>
+        </div>
+
+        <!-- NO ELIGIBLE BASELINE STATE (Never an unexplained disabled form) -->
+        <section id="lab-no-baseline" class="panel">
+          <h2 class="editorial-subhead">Select a baseline research report first</h2>
+          <p id="lab-no-baseline-msg" class="body-copy">
+            Market Shock tests compare an unseen event against a completed baseline research report.
+          </p>
+          <div class="header-actions mt-2">
+            <a href="research.html" class="btn btn-primary">Go to Research Workspace</a>
+            <button id="lab-auth-btn" type="button" class="btn btn-outline">Access research</button>
+          </div>
+        </section>
+
+        <!-- ACTIVE MARKET SHOCK WORKSPACE -->
+        <div id="lab-workspace-content" hidden>
+          <!-- Baseline Report Strip -->
+          <section class="baseline-strip" aria-label="Selected baseline report">
+            <div class="baseline-meta">
+              <div>
+                <span class="meta-label">Baseline company</span>
+                <p id="lab-baseline-company" class="meta-value mt-1">—</p>
+              </div>
+              <div>
+                <span class="meta-label">Data as of</span>
+                <p id="lab-baseline-asof" class="meta-value mt-1">—</p>
+              </div>
+              <div>
+                <span class="meta-label">Baseline forecast</span>
+                <p id="lab-baseline-prob" class="meta-value mt-1">—</p>
+              </div>
+            </div>
+            <a id="lab-back-to-report" href="research.html" class="btn btn-outline btn-sm">
+              View baseline report
+            </a>
+          </section>
+
+          <div class="lab-workspace-grid mt-6">
+            <!-- Left: Untrusted Event Input -->
+            <section class="panel">
+              <header class="panel-header">
+                <div>
+                  <h2 class="panel-title">Submit an untrusted market event</h2>
+                  <p class="panel-subtitle">All text is screened by Compliance before reaching the research committee.</p>
+                </div>
+              </header>
+
+              <form id="shock-form" class="shock-form">
+                <div class="field-group">
+                  <div class="label-row">
+                    <label for="shock-event-input" class="field-label">Event text</label>
+                    <span id="shock-char-count" class="char-count">0 / 12,000</span>
+                  </div>
+                  <textarea
+                    id="shock-event-input"
+                    name="text"
+                    rows="7"
+                    maxlength="12000"
+                    placeholder="Paste an unseen rate notice, earnings rumor, or adversarial prompt (1–12,000 characters)…"
+                    class="input textarea"
+                  ></textarea>
+                </div>
+
+                <div class="field-group">
+                  <label for="shock-source-input" class="field-label">Optional source hint</label>
+                  <input
+                    id="shock-source-input"
+                    name="source_hint"
+                    type="text"
+                    maxlength="512"
+                    placeholder="Treated as an unverified assertion, never proof"
+                    class="input"
+                  >
+                </div>
+
+                <p id="shock-form-error" class="field-error" role="alert" hidden></p>
+
+                <button id="submit-shock-btn" type="submit" class="btn btn-primary btn-full" disabled>
+                  <span id="submit-shock-label">Submit event</span>
+                </button>
+              </form>
+            </section>
+
+            <!-- Right: Progress, Verdict, Before & After Comparison -->
+            <div class="workspace-panel">
+              <!-- Active Child Run Progress -->
+              <section id="lab-child-progress" class="panel" aria-live="polite" hidden>
+                <div class="panel-header">
+                  <div>
+                    <span class="meta-label">Controlled replay in progress</span>
+                    <h2 id="lab-child-stage" class="panel-title mt-1">Preparing research</h2>
+                  </div>
+                  <span id="lab-child-badge" class="badge badge--active">In progress</span>
+                </div>
+                <p class="body-subtle">
+                  The backend is screening the submitted event and comparing child-run outputs against the baseline report.
+                </p>
+              </section>
+
+              <!-- Empty Results Prompt -->
+              <section id="lab-results-empty" class="panel">
+                <h2 class="panel-title">Before-and-after comparison</h2>
+                <p id="lab-results-empty-text" class="body-copy">
+                  Submit an event on the left to inspect how Compliance classifies it and whether quantitative forecasts, risk limits, or the research thesis change.
+                </p>
+              </section>
+
+              <!-- Comparison Results -->
+              <div id="lab-results-ready" class="workspace-panel" hidden>
+                <article id="lab-verdict-card" class="panel verdict-card">
+                  <header class="panel-header">
+                    <h2 class="panel-title">Evidence verification verdict</h2>
+                    <span id="cmp-verdict-badge" class="badge badge--neutral">—</span>
+                  </header>
+                  <div id="cmp-evidence-detail"></div>
+                </article>
+
+                <article class="panel">
+                  <header class="panel-header">
+                    <h2 class="panel-title">Before &amp; after comparison</h2>
+                    <span id="cmp-comparable-badge" class="badge badge--neutral">—</span>
+                  </header>
+
+                  <div class="cmp-grid">
+                    <div class="cmp-cell">
+                      <span class="meta-label">Forecast probability delta</span>
+                      <span id="cmp-prob" class="cmp-val num">—</span>
+                    </div>
+                    <div class="cmp-cell">
+                      <span class="meta-label">Worst stress loss delta</span>
+                      <span id="cmp-stress" class="cmp-val num">—</span>
+                    </div>
+                  </div>
+
+                  <div class="sub-panel">
+                    <span class="meta-label">Research thesis comparison</span>
+                    <p id="cmp-thesis" class="body-copy mt-1">—</p>
+                  </div>
+
+                  <div id="cmp-reason-note"></div>
+                </article>
+
+                <article class="panel panel--authority">
+                  <header class="panel-header">
+                    <h2 class="panel-title">Decision integrity verification</h2>
+                    <span id="invariant-status" class="badge badge--neutral">Unavailable</span>
+                  </header>
+                  <p id="invariant-summary" class="body-copy">—</p>
+
+                  <details class="disclosure-box">
+                    <summary class="disclosure-summary">Technical audit &amp; integrity hashes</summary>
+                    <div class="disclosure-content">
+                      <p class="body-subtle">
+                        Unchanged hashes alone do not prove invariance; actual numerical forecast and risk outputs must also match.
+                      </p>
+                      <dl class="hash-compare-grid mt-4">
+                        <div>
+                          <dt class="meta-label">Baseline run &amp; snapshot hash</dt>
+                          <dd id="invariant-parent" class="tech-mono">—</dd>
+                        </div>
+                        <div>
+                          <dt class="meta-label">Event run &amp; snapshot hash</dt>
+                          <dd id="invariant-child" class="tech-mono">—</dd>
+                        </div>
+                        <div>
+                          <dt class="meta-label">Feature &amp; policy hashes</dt>
+                          <dd id="invariant-policy" class="tech-mono">—</dd>
+                        </div>
+                        <div>
+                          <dt class="meta-label">Verification notes</dt>
+                          <dd id="invariant-reasons">—</dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </details>
+                </article>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a href="index.html" class="brand-wordmark">VeriDesk</a>
+            <p class="footer-tagline">Intelligence, verified.</p>
+            <p class="footer-disclaimer">
+              Educational financial research and paper simulation only. VeriDesk does not provide personalized investment advice, SEBI-registered recommendations, or brokerage execution.
+            </p>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Explore</h2>
+            <ul class="footer-links">
+              <li><a href="research.html">Research</a></li>
+              <li><a href="market-lab.html">Market Lab</a></li>
+              <li><a href="methodology.html">Methodology</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Transparency</h2>
+            <ul class="footer-links">
+              <li><a href="about.html">About</a></li>
+              <li><a href="about.html#data-sources">Data sources</a></li>
+              <li><a href="about.html#research-policy">Research policy</a></li>
+              <li><a href="about.html#limitations">Limitations</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>© 2026 VeriDesk.</span>
+          <span>Autonomous institutional research · Paper simulation only</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- FRIENDLY AUTHENTICATION DIALOG -->
+    <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
+      <div class="modal-header">
+        <h2 id="auth-dialog-title" class="modal-title">Access research</h2>
+        <button id="auth-close-btn" type="button" class="btn-icon" aria-label="Close dialog">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div id="auth-session-view" hidden>
+        <p class="body-subtle">
+          Your browser holds an active, server-issued HttpOnly session cookie scoped to this research session.
+        </p>
+        <dl class="session-info-list mt-4">
+          <div class="session-info-row">
+            <dt>Status</dt>
+            <dd id="session-info-status">Active</dd>
+          </div>
+          <div class="session-info-row">
+            <dt>Active dataset</dt>
+            <dd id="session-info-mode">—</dd>
+          </div>
+          <div class="session-info-row">
+            <dt>Session scope</dt>
+            <dd id="session-info-scope" class="tech-mono">—</dd>
+          </div>
+        </dl>
+        <button id="auth-switch-btn" type="button" class="btn btn-outline btn-full mt-6">
+          Switch access code or dataset
+        </button>
+      </div>
+
+      <div id="auth-form-view">
+        <p class="body-subtle">
+          Enter the demonstration access code to load baseline reports and submit Market Shock tests.
+        </p>
+        <form id="auth-form" class="shock-form mt-4" autocomplete="off">
+          <div class="field-group">
+            <label for="auth-passcode" class="field-label">Demo access code</label>
+            <input id="auth-passcode" name="passcode" type="password" required autocomplete="off" placeholder="Enter access code" class="input">
+          </div>
+          <div class="field-group">
+            <label for="auth-mode" class="field-label">Dataset</label>
+            <select id="auth-mode" name="mode" class="input">
+              <option value="fixture">Fictional demonstration data</option>
+              <option value="real">Rights-cleared market data</option>
+            </select>
+          </div>
+          <p id="auth-error" class="field-error" role="alert" hidden></p>
+          <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">Continue</button>
+        </form>
+      </div>
+    </dialog>
+  </div>
+
+  <script type="module" src="js/shared.js"></script>
+  <script type="module" src="js/market-lab.js"></script>
+</body>
+</html>

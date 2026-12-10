@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>About &amp; Transparency — VeriDesk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/layout.css">
+  <link rel="stylesheet" href="css/responsive.css">
+</head>
+<body data-page="about">
+  <a href="#main-content" class="skip-link">Skip to about VeriDesk</a>
+
+  <div class="app-shell">
+    <header class="site-header">
+      <div class="container site-header-inner">
+        <a href="index.html" class="brand-wordmark">VeriDesk</a>
+
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="research.html" class="nav-link">Research</a>
+          <a href="market-lab.html" class="nav-link">Market Lab</a>
+          <a href="methodology.html" class="nav-link">Methodology</a>
+          <a href="about.html" class="nav-link" aria-current="page">About</a>
+        </nav>
+
+        <div class="header-actions">
+          <a href="research.html" class="btn btn-outline btn-sm">Open workspace</a>
+          <button
+            id="mobile-menu-btn"
+            type="button"
+            class="btn-icon mobile-menu-btn"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-nav-panel"
+          >
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="mobile-nav-panel" class="mobile-nav-panel" hidden>
+        <nav class="mobile-nav-list" aria-label="Mobile navigation">
+          <a href="research.html" class="mobile-nav-link">Research</a>
+          <a href="market-lab.html" class="mobile-nav-link">Market Lab</a>
+          <a href="methodology.html" class="mobile-nav-link">Methodology</a>
+          <a href="about.html" class="mobile-nav-link" aria-current="page">About</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" class="page-main">
+      <section class="page-intro">
+        <div class="container page-intro-inner">
+          <div class="page-intro-copy">
+            <h1 class="page-title">About &amp; Transparency</h1>
+            <p class="lead-copy">
+              VeriDesk’s institutional mission, data provenance standards, research policies, and educational boundaries.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <div class="container container--reading editorial-page">
+        <section class="editorial-section" aria-labelledby="mission-heading">
+          <h2 id="mission-heading" class="section-heading">Mission &amp; institutional philosophy</h2>
+          <p class="body-copy">
+            VeriDesk is designed as an autonomous AI financial research institution for Indian retail investors—not a stock-tip chatbot or trading terminal. Most financial AI tools collapse source gathering, narrative generation, and conviction into a single black-box response.
+          </p>
+          <p class="body-copy">
+            Our core design principle is simple: <strong>don’t just build intelligent agents—build an intelligent institution that doesn’t blindly trust its own agents.</strong> By separating evidence verification, specialist debate, deterministic probability math, and risk enforcement, VeriDesk makes uncertainty and disagreement visible rather than hidden.
+          </p>
+        </section>
+
+        <section id="data-sources" class="editorial-section" aria-labelledby="data-sources-heading">
+          <h2 id="data-sources-heading" class="section-heading">Data sources &amp; provenance</h2>
+          <p class="body-copy">
+            VeriDesk enforces strict source-rights and provenance discipline. By default, demonstration checkpoints run on fictional company fixtures so users can inspect every institutional workflow without redistributing licensed or paywalled market feeds.
+          </p>
+          <p class="body-copy">
+            When configured with rights-cleared real market data, each admitted passage retains its origin cluster, publication and retrieval timestamps, passage locator, and compliance flags. Rights-restricted excerpts are filtered automatically in both the evidence drawer and JSON audit exports.
+          </p>
+        </section>
+
+        <section id="research-policy" class="editorial-section" aria-labelledby="research-policy-heading">
+          <h2 id="research-policy-heading" class="section-heading">Research policy &amp; governance</h2>
+          <p class="body-copy">
+            VeriDesk operates with strict separation of authority and no human approval layer inside the research pipeline:
+          </p>
+          <div class="panel">
+            <p class="body-copy">
+              <strong>1. Evidence before opinion.</strong> Specialists may only cite claims admitted by the Compliance firewall. Unverified rumors and adversarial instructions are quarantined.
+            </p>
+            <p class="body-copy">
+              <strong>2. Deterministic math over AI guesswork.</strong> Probabilities and paper-portfolio risk checks are computed deterministically in code. Neither the analysts nor the Chief Research Officer can alter them.
+            </p>
+            <p class="body-copy">
+              <strong>3. Preserved disagreement.</strong> Dissenting findings and invalidation conditions remain visible in the final investor brief.
+            </p>
+          </div>
+        </section>
+
+        <section id="limitations" class="editorial-section" aria-labelledby="limitations-heading">
+          <h2 id="limitations-heading" class="section-heading">Limitations &amp; educational disclaimer</h2>
+          <div class="callout callout--warn">
+            <strong class="callout-title">Educational research and paper simulation only</strong>
+            <p class="callout-text">
+              VeriDesk does not provide personalized investment advice, SEBI-registered research analyst recommendations, guaranteed returns, or real-money brokerage execution. Investing in securities involves risk of loss.
+            </p>
+          </div>
+          <p class="body-copy">
+            <strong>Known limitations:</strong> Demonstration mode uses fictional fixture data and may run with simulated AI responses depending on server configuration. Historical base-rate probabilities (Laplace-smoothed 20-session outperformance) reflect past sample blocks and cannot predict future market regimes or unprecedented macro shocks.
+          </p>
+          <p class="body-copy">
+            <strong>Paper portfolio scope:</strong> All portfolio figures (virtual ₹100,000 NAV, simulated 10 bps fees, stress scenarios) are static illustrative simulations designed to demonstrate risk governance—not executed trades or backtested performance claims.
+          </p>
+          <p class="body-copy">
+            <strong>AI transparency:</strong> Specialist analysis, cross-examination, and Chief Research Officer synthesis are generated by large language models subject to structured schema validation and claim-to-passage checks. While VeriDesk reduces unsupported claims through institutional controls, no AI system is immune to analytical error.
+          </p>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a href="index.html" class="brand-wordmark">VeriDesk</a>
+            <p class="footer-tagline">Intelligence, verified.</p>
+            <p class="footer-disclaimer">
+              Educational financial research and paper simulation only. VeriDesk does not provide personalized investment advice, SEBI-registered recommendations, or brokerage execution.
+            </p>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Explore</h2>
+            <ul class="footer-links">
+              <li><a href="research.html">Research</a></li>
+              <li><a href="market-lab.html">Market Lab</a></li>
+              <li><a href="methodology.html">Methodology</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h2 class="footer-col-title">Transparency</h2>
+            <ul class="footer-links">
+              <li><a href="about.html">About</a></li>
+              <li><a href="about.html#data-sources">Data sources</a></li>
+              <li><a href="about.html#research-policy">Research policy</a></li>
+              <li><a href="about.html#limitations">Limitations</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>© 2026 VeriDesk.</span>
+          <span>Autonomous institutional research · Paper simulation only</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="js/shared.js"></script>
+</body>
+</html>

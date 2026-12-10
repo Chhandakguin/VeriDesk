@@ -1,0 +1,118 @@
+/* VeriDesk Market Shock Laboratory Styles */
+
+.lab-main {
+  padding-block: var(--space-8) var(--space-16);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.baseline-strip {
+  background: var(--surface-container);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-md);
+  padding: var(--space-5) var(--space-6);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.baseline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.lab-workspace-grid {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.lab-workspace-grid > * {
+  min-width: 0;
+}
+
+.shock-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.cmp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.cmp-cell {
+  background: var(--surface-container-high);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-default);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cmp-val {
+  font-size: var(--text-ui);
+  font-weight: 500;
+  color: var(--pure-white);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.reason-list {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--on-surface-variant);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.verdict-card {
+  border-left: 3px solid var(--outline-strong);
+  min-width: 0;
+}
+
+.verdict-card--ok {
+  border-left-color: var(--pure-white);
+}
+
+.verdict-card--warn {
+  border-left-color: var(--status-warn-text);
+}
+
+.verdict-card--danger {
+  border-left-color: var(--status-danger-text);
+}
+
+.hash-compare-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.hash-compare-grid > div {
+  min-width: 0;
+}
+
+.hash-compare-grid dd {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

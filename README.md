@@ -108,7 +108,7 @@ Designed for live judging (`MS-01` genuine rate hike, `MS-02` fake fraud allegat
 | Runtime AI Adapter | `google-genai` SDK (`gemini-3.5-flash-lite`), plain Python orchestration | **Verified Live** (`run_f83a0f70c909`, `run_42daa873c427`, `run_94d08b823e94`: 7 calls each, 0 retries) |
 | Storage & Quantitative Math | SQLite (foreign keys, atomic commits), Python stdlib (`decimal`, `hashlib`, `statistics`, `csv`) | **Implemented & Verified** (171 passing offline tests at `dc9b9a9`) |
 | Market Shock Replay Backend | `POST /runs/{parent_id}/shocks`, `GET /runs/{child_id}/comparison` | **Implemented; offline & live verified** (`6993a93`, `dc9b9a9`) |
-| Frontend UI (P0 Checkpoint) | Semantic HTML5, native CSS custom properties, vanilla ES6 JS (zero Tailwind CDN) | **Integrated; HTTP/static/syntax checks passed** (`dc9b9a9`); interactive browser QA not verified |
+| Frontend UI (P0 Checkpoint) | Five-page semantic HTML5 (`/` + `research.html`, `market-lab.html`, `methodology.html`, `about.html`), native CSS, vanilla ES6 JS (zero Tailwind CDN; React deferred to P1) | **Integrated; 5-page static/API/syntax checks passed** |
 | Real Indian Market Data & P1 UI | Authorized NSE/RBI/issuer adapters, React + TypeScript + Tailwind + Recharts, deployment | **Planned (P1)** |
 
 ---
@@ -186,7 +186,7 @@ pytest
 - **Live baseline (`run_f83a0f70c909`):** `gemini-3.5-flash-lite`, 7 committee calls, 0 retries, valid CRO thesis, `11,086` input / `2,643` output tokens, `13.99s` latency, `p = 0.7857...`, 1 illustrative paper position on fictional fixtures.
 - **Live Market Shock 1 — Fraud Allegation (`run_42daa873c427`):** `gemini-3.5-flash-lite`, 7 calls, 0 retries, `10,970` input / `2,709` output tokens, `14.44s`; allegation quarantined (`unverified_allegation`), 4 semantic hashes equal, `numerical_invariance_held: true`, parent immutable.
 - **Live Market Shock 2 — Prompt Injection (`run_94d08b823e94`):** `gemini-3.5-flash-lite`, 7 calls, 0 retries, `11,144` input / `2,637` output tokens, `15.46s`; injection quarantined (`prompt_injection`), 4 semantic hashes equal, `numerical_invariance_held: true`, parent immutable.
-- **Not verified in this session:** Interactive live browser click-through (`chrome_devtools` `DevToolsActivePort` unavailable; HTTP/static/syntax checks passed).
+- **Not verified in this session:** Automated live browser click-through (`chrome_devtools` `DevToolsActivePort` unavailable; 5-page HTTP, static asset, JS syntax, and API integration checks passed).
 
 ---
 

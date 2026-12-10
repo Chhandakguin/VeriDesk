@@ -47,6 +47,9 @@ def test_static_frontend_and_assets_served(tmp_path: Path) -> None:
         assert "text/html" in root.headers["content-type"]
         assert "VeriDesk" in root.text
         assert "Intelligence," in root.text
+        assert "Educational research. Paper simulation only." in root.text
+        assert "System Information" in root.text
+        assert "disclosure-strip" not in root.text
 
         for asset in (
             "/css/tokens.css",

@@ -75,8 +75,24 @@
   .session-form,
   .command-grid,
   .kpi-grid-3,
-  .hash-compare-grid {
+  .hash-compare-grid,
+  .system-info-grid {
     grid-template-columns: 1fr;
+  }
+
+  .app-shell {
+    overflow-x: clip;
+  }
+
+  .nav-right {
+    gap: var(--gutter-sm);
+    flex-wrap: wrap;
+  }
+
+  .table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
   }
 
   .command-company,

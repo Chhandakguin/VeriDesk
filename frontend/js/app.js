@@ -103,8 +103,8 @@ async function loadCompanies(silentAuthFail = false) {
     state.companies = Array.isArray(res) ? res : (res?.companies || res?.items || []);
     const sessionPanel = document.getElementById('session-panel');
     if (sessionPanel) sessionPanel.hidden = true;
-    if (!state.selectedCompanyId && state.companies.length === 1) {
-      state.selectedCompanyId = state.companies[0].company_id || state.companies[0].id || state.companies[0].symbol || '';
+    if (!state.selectedCompanyId && state.companies.length > 0) {
+      state.selectedCompanyId = state.companies[0].company_id || state.companies[0].id || state.companies[0].ticker || state.companies[0].symbol || '';
     }
   } catch (err) {
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {

@@ -18,6 +18,34 @@ export const PIPELINE_STAGES = [
   'complete',
 ];
 
+const BACKEND_STAGE_MAP = {
+  queued: 0,
+  ingesting: 1,
+  compliance: 2,
+  verifying: 2,
+  quant: 2,
+  analyzing: 3,
+  committee_initial: 3,
+  challenging: 4,
+  committee_challenge: 4,
+  adjudicating: 5,
+  judge: 5,
+  validating: 6,
+  records: 6,
+  education: 6,
+  risk: 7,
+  complete: 8,
+  completed: 8,
+};
+
+export function mapBackendStageToIndex(stage) {
+  const key = String(stage || '').toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(BACKEND_STAGE_MAP, key)) {
+    return BACKEND_STAGE_MAP[key];
+  }
+  return PIPELINE_STAGES.indexOf(key);
+}
+
 export const TERMINAL_RUN_STATUSES = new Set(['complete', 'completed', 'partial', 'abstained', 'failed']);
 
 export function createInitialState() {

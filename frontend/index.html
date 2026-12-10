@@ -20,36 +20,17 @@
       <div class="container top-nav-inner">
         <div class="nav-left">
           <a href="#top" class="brand-wordmark">VeriDesk</a>
-          <span class="readiness-pill" role="status" aria-live="polite">
-            <span id="readiness-dot" class="status-dot status-dot--neutral" aria-hidden="true"></span>
-            <span id="readiness-label">Checking readiness…</span>
-          </span>
         </div>
 
-        <div class="nav-right">
-          <span class="nav-subtitle">Research institution</span>
-          <span id="provenance-label" class="provenance-label">Provenance: Awaiting backend</span>
+        <nav class="nav-right" aria-label="Primary navigation">
+          <a href="#command-bar" class="nav-link">Research</a>
+          <a href="#committee-heading" class="nav-link">Methodology</a>
+          <a href="#system-info-heading" class="nav-link">About</a>
           <button id="session-toggle-btn" type="button" class="btn btn-outline btn-sm">
             Session access
           </button>
-          <button id="export-audit-btn" type="button" class="btn btn-outline btn-sm" disabled>
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
-            </svg>
-            <span>Export Audit JSON</span>
-          </button>
-        </div>
+        </nav>
       </div>
-
-      <!-- PERSISTENT EDUCATIONAL & PROVENANCE DISCLOSURE STRIP -->
-      <aside class="disclosure-strip" aria-label="Regulatory and provenance disclosure">
-        <div class="container disclosure-inner">
-          <p class="disclosure-text">
-            Educational research and paper simulation only. Losses are possible. No personal investment advice, no real trading, and no human approval layer.
-          </p>
-          <span id="disclosure-mode-badge" class="badge badge--neutral">Mode: Unverified</span>
-        </div>
-      </aside>
     </header>
 
     <!-- FIRST VIEWPORT: ATMOSPHERIC EDITORIAL HERO + 3 INSTITUTIONAL PILLARS -->
@@ -91,11 +72,10 @@
         </div>
 
         <a href="#command-bar" aria-label="Scroll to research workspace" class="scroll-cue">
-          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <circle cx="6" cy="12" r="1.5"/>
-            <circle cx="12" cy="12" r="1.5"/>
-            <circle cx="18" cy="12" r="1.5"/>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M6 9l6 6 6-6"/>
           </svg>
+          <span>Research workspace</span>
         </a>
       </div>
     </section>
@@ -144,8 +124,14 @@
       <!-- RESEARCH COMMAND BAR -->
       <section id="command-bar" aria-labelledby="cmd-heading" class="workspace-section command-section">
         <div class="section-header">
-          <h2 id="cmd-heading" class="section-title">Research Command</h2>
-          <span id="cmd-helper" class="section-meta">Awaiting session-permitted company universe from backend.</span>
+          <div>
+            <h2 id="cmd-heading" class="section-title">Research Command</h2>
+            <p class="contextual-disclosure">Educational research. Paper simulation only.</p>
+          </div>
+          <div class="workspace-meta-group">
+            <span id="provenance-label" class="badge badge--neutral">Awaiting backend configuration</span>
+            <span id="cmd-helper" class="section-meta">Awaiting session-permitted company universe from backend.</span>
+          </div>
         </div>
 
         <div class="panel command-grid">
@@ -204,8 +190,19 @@
       <!-- EXECUTIVE RESEARCH SUMMARY -->
       <section aria-labelledby="exec-summary-heading" class="workspace-section section-divider">
         <div class="section-header">
-          <h2 id="exec-summary-heading" class="section-title">Executive Research Summary</h2>
-          <span id="exec-provenance" class="section-meta">No active research run</span>
+          <div>
+            <h2 id="exec-summary-heading" class="section-title">Executive Research Summary</h2>
+            <p class="contextual-disclosure">Educational research. Paper simulation only.</p>
+          </div>
+          <div class="workspace-meta-group">
+            <span id="exec-provenance" class="section-meta">No active research run</span>
+            <button id="export-audit-btn" type="button" class="btn btn-outline btn-sm" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+              </svg>
+              <span>Export Audit JSON</span>
+            </button>
+          </div>
         </div>
 
         <div class="grid-12">
@@ -655,7 +652,45 @@
           </div>
         </div>
       </section>
+
+      <!-- COMPACT SYSTEM INFORMATION & DIAGNOSTICS -->
+      <section id="system-info" aria-labelledby="system-info-heading" class="workspace-section section-divider">
+        <div class="section-header">
+          <h2 id="system-info-heading" class="section-title">System Information</h2>
+          <span class="readiness-pill" role="status" aria-live="polite">
+            <span id="readiness-dot" class="status-dot status-dot--neutral" aria-hidden="true"></span>
+            <span id="readiness-label">Checking readiness…</span>
+          </span>
+        </div>
+        <div class="panel system-info-grid">
+          <div>
+            <span class="meta-label">Data &amp; model configuration</span>
+            <p id="sys-mode-detail" class="meta-value mt-xs">—</p>
+          </div>
+          <div>
+            <span class="meta-label">Configured model</span>
+            <p id="sys-model-detail" class="meta-value mt-xs">—</p>
+          </div>
+          <div>
+            <span class="meta-label">Queue &amp; budget status</span>
+            <p id="sys-budget-detail" class="meta-value mt-xs">—</p>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <!-- ACCESSIBLE FOOTER WITH DETAILED DISCLAIMER & LIMITATIONS -->
+    <footer class="site-footer" aria-label="Regulatory disclosure and platform limitations">
+      <div class="container footer-inner">
+        <p class="footer-heading">VeriDesk — Autonomous Financial Research Institution</p>
+        <p class="footer-text">
+          Educational research and paper simulation only. Losses are possible. VeriDesk does not provide personalized investment advice, SEBI-registered research recommendations, guaranteed returns, or real-money brokerage execution. There is no human approval layer in the research pipeline.
+        </p>
+        <p class="footer-meta">
+          Current checkpoint operates on demonstration fictional fixtures with deterministic quantitative modeling and integer-paise paper portfolio rules.
+        </p>
+      </div>
+    </footer>
 
     <!-- 440PX RIGHT-SIDE EVIDENCE PASSAGE DRAWER (FULL-SCREEN ON MOBILE) -->
     <dialog id="evidence-drawer" class="drawer" aria-labelledby="evidence-drawer-title">

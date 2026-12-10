@@ -158,6 +158,68 @@ textarea {
   padding-left: var(--gutter-md);
 }
 
+.nav-link {
+  font-size: var(--text-sm);
+  color: var(--on-surface-variant);
+  transition: color var(--duration-state) var(--ease-out);
+}
+
+.nav-link:hover {
+  color: var(--pure-white);
+}
+
+.contextual-disclosure {
+  margin: 4px 0 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.workspace-meta-group {
+  display: flex;
+  align-items: center;
+  gap: var(--gutter-md);
+  flex-wrap: wrap;
+}
+
+.system-info-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gutter-lg);
+}
+
+.site-footer {
+  border-top: 1px solid var(--outline-variant);
+  background: var(--surface);
+  padding-block: var(--gutter-xl);
+  margin-top: var(--section-gap);
+}
+
+.footer-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter-sm);
+}
+
+.footer-heading {
+  margin: 0;
+  font-size: var(--text-title-md);
+  color: var(--on-surface);
+}
+
+.footer-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--on-surface-variant);
+  max-width: 76ch;
+}
+
+.footer-meta {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
 .readiness-pill {
   display: inline-flex;
   align-items: center;
@@ -210,13 +272,13 @@ textarea {
 }
 
 .hero-inner {
-  padding-top: var(--section-gap);
+  padding-top: var(--gutter-2xl, 48px);
   padding-bottom: var(--gutter-xl);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: var(--gutter-xl);
+  gap: var(--gutter-lg);
 }
 
 .hero-copy {
@@ -258,13 +320,13 @@ textarea {
 
 .pillars-grid {
   width: 100%;
-  max-width: 920px;
+  max-width: 960px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--gutter-lg);
-  padding-top: var(--gutter-md);
+  padding-top: var(--gutter-sm);
   text-align: left;
-  align-items: end;
+  align-items: stretch;
 }
 
 .pillar-card {
@@ -279,8 +341,6 @@ textarea {
 }
 
 .pillar-card--center {
-  padding-top: 28px;
-  padding-bottom: 28px;
   border-color: var(--outline);
 }
 
@@ -306,12 +366,13 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  gap: 8px;
+  padding: 8px 16px;
   border-radius: var(--radius-full);
   border: 1px solid var(--outline);
   background: var(--surface-container);
   color: var(--on-surface-variant);
+  font-size: var(--text-xs);
   transition: border-color var(--duration-state) var(--ease-out), color var(--duration-state) var(--ease-out);
 }
 

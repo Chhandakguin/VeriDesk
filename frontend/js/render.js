@@ -8,11 +8,11 @@
  */
 
 import {
-  PIPELINE_STAGES,
   extractPrimaryForecast,
   getDominantCtaKey,
   isParentShockEligible,
   isRiskVetoed,
+  mapBackendStageToIndex,
 } from './state.js';
 
 const INR_FORMATTER = new Intl.NumberFormat('en-IN', {
@@ -99,20 +99,24 @@ export function renderReadinessAndProvenance(state) {
   const dot = el('readiness-dot');
   const label = el('readiness-label');
   const prov = el('provenance-label');
-  const badge = el('disclosure-mode-badge');
 
   if (!r) {
     if (dot) dot.className = 'status-dot status-dot--warn';
     if (label) label.textContent = 'Backend unreachable';
-    if (prov) prov.textContent = 'Provenance: Unavailable';
-    setBadge('disclosure-mode-badge', '[!] Backend unavailable', 'warn');
+    if (prov) {
+      prov.textContent = 'Backend configuration unavailable';
+      prov.className = 'badge badge--warn';
+    }
+    setText('sys-mode-detail', 'Unavailable');
+    setText('sys-model-detail', '—');
+    setText('sys-budget-detail', '—');
     return;
   }
 
   const dataMode = r.data_mode || r.mode?.data_mode || 'unknown';
   const modelMode = r.model_mode || r.mode?.model_mode || 'unknown';
-  const dataLabel = dataMode === 'fixture' ? 'Fictional fixture' : dataMode === 'real' ? 'Real market data' : `Data: ${dataMode}`;
-  const modelLabel = modelMode === 'mock' ? 'Mock model' : modelMode === 'live' ? 'Live model' : `Model: ${modelMode}`;
+  const dataLabel = dataMode === 'fixture' ? 'Demonstration data' : dataMode === 'real' ? 'Real market data' : `Data: ${dataMode}`;
+  const modelLabel = modelMode === 'mock' ? 'Simulated AI analysis' : modelMode === 'live' ? 'Live AI analysis' : `Model: ${modelMode}`;
 
   if (state.readinessOk) {
     if (dot) dot.className = 'status-dot status-dot--ok';
@@ -122,15 +126,21 @@ export function renderReadinessAndProvenance(state) {
     if (label) label.textContent = 'Readiness blocked (503)';
   }
 
-  if (prov) prov.textContent = `${dataLabel} · ${modelLabel}`;
+  const isSynthetic = dataMode === 'fixture' || modelMode === 'mock';
+  if (prov) {
+    prov.textContent = `${dataLabel} · ${modelLabel}`;
+    prov.className = isSynthetic ? 'badge badge--warn' : 'badge badge--ok';
+  }
 
-  if (badge) {
-    const isSynthetic = dataMode === 'fixture' || modelMode === 'mock';
-    setBadge(
-      'disclosure-mode-badge',
-      isSynthetic ? `[!] ${dataLabel} · ${modelLabel}` : `[✓] ${dataLabel} · ${modelLabel}`,
-      isSynthetic ? 'warn' : 'ok',
+  setText('sys-mode-detail', `${dataLabel} · ${modelLabel} (DB: ${r.db_ok ? 'OK' : 'Blocked'})`);
+  setText('sys-model-detail', r.configured_model || 'Mock adapter');
+  if (r.budget) {
+    setText(
+      'sys-budget-detail',
+      `Queue: ${r.queue_pending ?? 0} pending · RPM: ${r.budget.rpm_used ?? 0}/${r.budget.rpm_limit ?? '—'} · RPD: ${r.budget.rpd_used ?? 0}/${r.budget.rpd_limit ?? '—'}`,
     );
+  } else {
+    setText('sys-budget-detail', `Queue: ${r.queue_pending ?? 0} pending`);
   }
 }
 
@@ -254,14 +264,15 @@ export function renderPipeline(state) {
   if (!stagesEl) return;
   const currentStage = String(run?.stage || '').toLowerCase();
   const status = String(run?.status || '').toLowerCase();
-  const activeIdx = PIPELINE_STAGES.indexOf(currentStage);
+  const isDone = status === 'complete' || status === 'completed';
+  const activeIdx = isDone ? 8 : mapBackendStageToIndex(currentStage);
   const isHalted = status === 'failed' || status === 'partial';
 
   const items = stagesEl.querySelectorAll('li[data-stage]');
   items.forEach((li, idx) => {
     li.className = 'stage-step';
     if (!run || activeIdx < 0) return;
-    if (idx < activeIdx || (status === 'complete' && idx <= activeIdx)) {
+    if (idx < activeIdx || (isDone && idx <= activeIdx)) {
       li.classList.add('stage-step--done');
     } else if (idx === activeIdx) {
       li.classList.add(isHalted ? 'stage-step--halted' : 'stage-step--active');
@@ -437,7 +448,8 @@ export function renderCommittee(state, onClaimClick) {
     }
     const p = rec.validated_payload || rec.payload || rec;
     setText(id, p.objection || p.inference || '—');
-    setText(`${id}-unresolved`, p.unresolved_issue ? `Unresolved: ${p.unresolved_issue}` : '');
+    const unresolved = p.unresolved_issue || (Array.isArray(p.uncertainty) && p.uncertainty.length ? p.uncertainty.join(' · ') : '');
+    setText(`${id}-unresolved`, unresolved ? `Unresolved: ${unresolved}` : '');
   }
 
   // CRO Adjudication

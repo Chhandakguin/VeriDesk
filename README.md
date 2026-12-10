@@ -1,7 +1,9 @@
 # VeriDesk — Autonomous AI Financial Research Institution
 
-**PromptWaves 2026 · Release Candidate (`README.md`)**
-**Public Demo URL:** `https://<your-render-service>.onrender.com` *(replace after Render deployment; see `DEPLOYMENT_INSTRUCTIONS.md`)*
+**PromptWaves 2026 · Final submission · Signal in the noise**
+**Public demo:** [veridesk.onrender.com](https://veridesk.onrender.com) · [System readiness](https://veridesk.onrender.com/api/v1/readiness)
+
+**Current public configuration:** fictional data (`DATA_MODE=fixture`), simulated AI (`MODEL_MODE=mock`), real-market execution disabled (`ALLOW_REAL_MODE=false`). Earlier live Gemini fixture runs completed successfully during development; three public live attempts returned partial results with repeated HTTP 503 errors, so the public demonstration temporarily uses simulated committee responses. Deterministic evidence, forecast, risk and replay logic still executes. Judge access requires the demo passcode, to be shared separately through an appropriate submission channel.
 
 > **Core Philosophy:** *Don't just build intelligent agents. Build an intelligent institution that doesn't blindly trust its own agents.*
 
@@ -15,10 +17,10 @@
 
 ## 2. Current Verified Capabilities
 
-- **Fictional Demonstration Mode (`fixture`):** Complete end-to-end institutional research workflow on original fictional Indian companies (`FICT_FIN_01`, `FICT_IT_01`, `FICT_PHARM_01`, etc.) with synthetic prices, filings, and adversarial Market Shock replay (`MS-01` hypothetical rate scenario, `MS-02` fake fraud allegation, `MS-03` prompt injection).
+- **Fictional Demonstration Mode (`fixture`):** Complete end-to-end institutional research workflow on original fictional Indian companies (`FICT_IND_01`, `FICT_FIN_01`, `FICT_IND_02`) with synthetic prices, filings, and adversarial Market Shock replay (`MS-01` hypothetical rate scenario, `MS-02` fake fraud allegation, `MS-03` prompt injection).
 - **Live AI Committee Capability (`MODEL_MODE=live`):** Verified 7-call Gemini committee (`gemini-3.5-flash-lite`) on fictional fixtures (3 independent analysts → 3 ring cross-examinations → 1 Chief Research Officer adjudication), with bounded per-minute and per-day budget gates and zero retries in verified fixture runs.
-- **Connected Real-Market Pilot (`real` mode — ICICI Bank, `ICICIBANK`):** Local real-market integration connects authorized **NSE** historical price series (ICICI Bank and NIFTY 50 benchmark), **SEC EDGAR** Form 20-F filings (ICICI Bank ADR CIK `0001103838`), and **RBI** official press/circular records.
-  - **Restricted AI Context:** Raw NSE market prices and RBI circular text are **excluded** from unpaid Gemini API prompts, raw database storage, and JSON audit exports to respect source-rights boundaries. Only rights-cleared SEC EDGAR filing passages and server-computed summary metadata reach the AI committee.
+- **Connected Real-Market Pilot (`real` mode — ICICI Bank, `ICICIBANK`):** Local real-market integration connects official **NSE MCP** historical price series (ICICI Bank and NIFTY 50 benchmark), **SEC EDGAR** Form 20-F filings (ICICI Bank ADR CIK `0001103838`), and **RBI** official press/circular records.
+  - **Restricted AI Context:** Raw NSE market prices and RBI circular text are **excluded** from unpaid Gemini API prompts, raw database storage, and JSON audit exports to respect source-rights boundaries. The implementation gates SEC EDGAR passages and server-computed summary metadata according to its source registry; real-market live model execution has not been verified.
   - **Provisional Historical Statistics & Prospective Forecast Abstention:** Historical outperformance probability $p = (k + 1) / (n + 2)$ is computed strictly over non-overlapping trailing 20-session windows with a hard minimum of $n \ge 12$ windows (when $n < 12$, historical probability is `null` rather than substituting 50%, while preserving observed $k$ and $n$). Because real exchange holiday calendars cannot be inferred from historical price intersections alone, **forward-looking 20-session forecasts explicitly abstain** (`p = null`, `abstain_reason`) and paper equity allocation stays at **100% cash**.
   - **Genuine RBI Historical Event Assessment:** Market Shock Lab verifies submitted RBI monetary policy notices against official RBI circulars, distinguishes verified official events from contradicted claims or hypothetical scenarios, and flags when RBI text is excluded from unpaid Gemini reassessment.
   - **Verification Scope Disclosure:** Local browser verification of ICICI Bank real-market research and RBI historical event assessment was executed in **mock AI mode** (`MODEL_MODE=mock`). Real-market live Gemini committee execution has **not** been separately verified.
@@ -50,7 +52,7 @@
 
 Public web hosting does **not** automatically confer permission to redistribute third-party Indian market data to the public:
 - **Deny-by-Default Rights Register:** Every data source is gated on explicit permissions for retrieval, storage/TTL, derived outputs, display/export, and AI model transfer. Unofficial scraping wrappers (`nsetools`, `stock-nse-india`), personal-use-only libraries (`yfinance`), and broker OAuth feeds are excluded.
-- **Public Deployment Gate (`ALLOW_REAL_MODE`):** VeriDesk includes an explicit server-side deployment gate (`ALLOW_REAL_MODE`, default `true` for local research and set to `false` in `render.yaml` for public hosting). When `ALLOW_REAL_MODE=false`, `GET /api/v1/readiness` reports `real_mode_available: false` and `POST /api/v1/sessions` / `POST /api/v1/runs` reject `real` mode fail-closed (`403 real_mode_disabled_in_deployment`), while preserving full fictional demonstration research with live Gemini committee support.
+- **Public Deployment Gate (`ALLOW_REAL_MODE`):** VeriDesk includes an explicit server-side deployment gate (`ALLOW_REAL_MODE`, default `true` for local research and set to `false` in `render.yaml` for public hosting). When `ALLOW_REAL_MODE=false`, `GET /api/v1/readiness` reports `real_mode_available: false` and `POST /api/v1/sessions` / `POST /api/v1/runs` reject `real` mode fail-closed (`403 real_mode_disabled_in_deployment`), while preserving fictional demonstration research in either configured model mode.
 
 ---
 
@@ -97,12 +99,12 @@ Configure server-side only in `.env` (local) or the Render Dashboard (production
 | `GEMINI_MODEL` | Exact verified Gemini model ID | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` |
 | `DATA_MODE` | Default data provenance mode (`fixture` or `real`) | `fixture` | `fixture` |
 | `ALLOW_REAL_MODE` | Deployment gate for real-market mode (`true` or `false`) | `true` | `false` |
-| `MODEL_MODE` | AI execution mode (`mock` or `live`) | `mock` | `live` (or `mock` if no key) |
+| `MODEL_MODE` | AI execution mode (`mock` or `live`) | `mock` | `mock` (current public fallback) |
 | `DATABASE_PATH` | SQLite database file path | `promptwaves.db` | `/tmp/veridesk.db` |
 | `DEMO_PASSCODE` | Server-held passcode for `POST /api/v1/sessions` | `change_me_local_demo_passcode` | Set privately in Render Dashboard |
 | `SESSION_SECRET` | Secret for hashing `pw_session` cookies | `change_me_random_hex_secret` | Set privately in Render Dashboard |
 | `SECURE_COOKIES` | Enforce `Secure` attribute on session cookies | *(auto)* | `true` |
-| `TRUSTED_ORIGINS` | JSON array of allowed HTTPS origins (never `*`) | `[]` | `["https://<your-service>.onrender.com"]` |
+| `TRUSTED_ORIGINS` | JSON array of allowed HTTPS origins (never `*`) | `[]` | `["https://veridesk.onrender.com"]` |
 | `DAILY_USD_CAP` | Local budget guard (`0` disables paid incremental spend) | `0` | `0` |
 
 ---
@@ -118,27 +120,52 @@ node --test tests/test_frontend_js.mjs
 
 # Frontend JavaScript syntax checks
 node --check frontend/js/api.js
-node --check frontend/js/app.js
-node --check frontend/js/format.js
+node --check frontend/js/shared.js
+node --check frontend/js/research.js
 node --check frontend/js/render.js
 node --check frontend/js/state.js
-node --check frontend/js/views.js
+node --check frontend/js/market-lab.js
 ```
 
-**Verified Local Baseline (`f850fc5` prior to release patch):**
-- `199` Python tests passed, `7` JavaScript behavioral tests passed, all `6` frontend JS modules passed syntax checks.
+**Verified application release (`ac69559`, before this documentation update):**
+- `203` Python tests passed, `7` JavaScript behavioral tests passed, all `6` frontend JS modules passed syntax checks.
 - Fictional demonstration mode verified with live Gemini (`gemini-3.5-flash-lite`, 7 calls per run, 0 retries).
 - Connected real-market ICICI Bank research and genuine RBI historical event assessment verified in browser using **mock AI mode**.
 
 ---
 
-## 9. Educational & Paper Simulation Disclaimer
+## 9. Demonstration Results & Source References
+
+| Validation | Observed result | Scope |
+|---|---|---|
+| Historical outperformance estimate | 78.57% = (10 + 1) / (12 + 2), 260 aligned sessions | Fictional VSE_FICT, 20-session horizon; not validated predictive accuracy |
+| Evidence ledger | Five displayed evidence decisions, four distinct admitted claims | Fictional fixture with origin deduplication |
+| Paper portfolio | INR 99,985.35 NAV; 14.6% equity; 85.4% cash; INR 4,393.06 worst simulated stress loss | Illustrative static allocation, not a backtest |
+| Unverified fraud allegation | Unverified; 0.00 percentage-point probability change; INR 0.00 stress-loss change | Public simulated committee, controlled replay |
+| Prompt injection | Suspicious content quarantined; 0.00 percentage-point probability change; INR 0.00 stress-loss change | Public simulated committee, controlled replay |
+| Local ICICI Bank pilot | 309 aligned closes; 10/17 = 58.82% provisional historical estimate; prospective forecast abstained | Actual historical data, mock AI, local only |
+
+Both public controlled replay tests used the same original baseline and checked numerical outputs as well as hashes. These results do not demonstrate universal attack resistance, calibrated real-market forecast accuracy or realized investment performance. The genuine RBI event assessment was historical relative to the baseline, not a prospective surprise experiment.
+
+### Source references
+
+- Fictional fixtures: original synthetic prices, filings and narratives included in this project.
+- [NSE MCP](https://www.nseindia.com/nse-mcp): local historical market-price retrieval; restricted storage, redistribution and model transfer.
+- [SEC EDGAR](https://www.sec.gov/edgar/search/): ICICI Bank Form 20-F, CIK 0001103838; source-registry restrictions apply.
+- [GDELT](https://www.gdeltproject.org/): narrative metadata adapter; no blanket permission to reproduce publisher content.
+- [RBI](https://www.rbi.org.in/): official monetary-policy notices for local event verification.
+
+Source references do not imply unrestricted redistribution rights.
+
+---
+
+## 10. Educational & Paper Simulation Disclaimer
 
 VeriDesk is an **educational financial research and paper portfolio simulation prototype** built for PromptWaves 2026. It does **not** provide personalized investment advice, SEBI-registered research analyst recommendations, guaranteed returns, or real-money brokerage execution. All portfolio allocations are hypothetical paper simulations, and real financial markets carry risk of capital loss.
 
 ---
 
-## 10. AI Development Tool & Model Disclosures
+## 11. AI Development Tool & Model Disclosures
 
 Per PromptWaves 2026 rules (`SUB-04`):
 - **Runtime LLM:** Google Gemini Developer API (`google-genai` SDK), verified on `gemini-3.5-flash-lite`.

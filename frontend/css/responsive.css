@@ -1,0 +1,114 @@
+/* VeriDesk Responsive Rules & Reduced Motion Support */
+
+@media (max-width: 1024px) {
+  .grid-12 {
+    grid-template-columns: 1fr;
+  }
+
+  .col-span-5,
+  .col-span-6,
+  .col-span-7 {
+    grid-column: span 1;
+  }
+
+  .command-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .command-company,
+  .command-action {
+    grid-column: span 2;
+  }
+
+  .pipeline-rail {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .grid-3,
+  .pillars-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pillar-card--center {
+    padding-top: var(--gutter-lg);
+    padding-bottom: var(--gutter-lg);
+  }
+
+  .cmp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding-inline: var(--gutter-md);
+  }
+
+  .top-nav-inner {
+    flex-wrap: wrap;
+    padding-block: var(--gutter-sm);
+  }
+
+  .nav-subtitle,
+  .provenance-label {
+    display: none;
+  }
+
+  .hero-atmosphere {
+    background-image:
+      radial-gradient(ellipse 75% 42% at 50% 56%, rgba(198, 244, 50, 0.16) 0%, rgba(198, 244, 50, 0.04) 50%, transparent 78%),
+      radial-gradient(ellipse 80% 45% at 50% 15%, rgba(255, 255, 255, 0.05) 0%, transparent 70%),
+      repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0px, rgba(255, 255, 255, 0.025) 1px, transparent 1px, transparent 28px);
+  }
+
+  .hero-headline {
+    font-size: 2.25rem;   /* 36px */
+    line-height: 2.5rem;  /* 40px */
+    letter-spacing: -0.25px;
+  }
+
+  .display-num {
+    font-size: 1.875rem;  /* 30px */
+    line-height: 2.125rem;
+  }
+
+  .session-form,
+  .command-grid,
+  .kpi-grid-3,
+  .hash-compare-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .command-company,
+  .command-action {
+    grid-column: span 1;
+  }
+
+  .shock-lab {
+    padding: var(--gutter-md);
+  }
+
+  /* Mobile full-screen accessible dialog for Evidence Passage Drawer */
+  .drawer {
+    inset: 0;
+    max-width: 100%;
+    border-left: 0;
+  }
+
+  .btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

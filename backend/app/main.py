@@ -11,6 +11,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.staticfiles import StaticFiles
 from starlette.responses import JSONResponse
 
 from backend.app.agents.adapter import ModelAdapter
@@ -24,6 +25,7 @@ from backend.app.records.repository import ResearchRepository
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _DEFAULT_FIXTURES_DIR = _REPO_ROOT / "fixtures"
 _DEFAULT_MIGRATIONS_DIR = _REPO_ROOT / "backend" / "migrations"
+_DEFAULT_FRONTEND_DIR = _REPO_ROOT / "frontend"
 
 
 def create_app(
@@ -32,6 +34,7 @@ def create_app(
     db_path: Path | str | None = None,
     fixtures_dir: Path | None = None,
     migrations_dir: Path | None = None,
+    frontend_dir: Path | None = None,
     adapter_override: ModelAdapter | None = None,
     budget_gate: ApplicationBudgetGate | None = None,
 ) -> FastAPI:
@@ -40,6 +43,7 @@ def create_app(
     resolved_db = Path(db_path or resolved_settings.database_path)
     resolved_fixtures = fixtures_dir or _DEFAULT_FIXTURES_DIR
     resolved_migrations = migrations_dir or _DEFAULT_MIGRATIONS_DIR
+    resolved_frontend = frontend_dir or _DEFAULT_FRONTEND_DIR
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -110,6 +114,8 @@ def create_app(
         return await call_next(request)
 
     application.include_router(api_router)
+    if resolved_frontend.is_dir():
+        application.mount("/", StaticFiles(directory=str(resolved_frontend), html=True), name="frontend")
     return application
 
 

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import Field
 
 from backend.app.config import Settings
+from backend.app.education.brief import render_investor_brief
 from backend.app.compliance.shocks import inspect_shock
 from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
@@ -539,6 +540,7 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,
         "forecasts": [f.model_dump(mode="json") for f in bundle["forecasts"]],
         "portfolio": bundle["portfolio"].model_dump(mode="json") if bundle["portfolio"] else None,
+        "brief": render_investor_brief(bundle),
         "stage_events": [e.model_dump(mode="json") for e in bundle["stage_events"]],
     }
 
@@ -626,6 +628,7 @@ def export_run_bundle(
         "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,
         "forecasts": [f.model_dump(mode="json") for f in bundle["forecasts"]],
         "portfolio": bundle["portfolio"].model_dump(mode="json") if bundle["portfolio"] else None,
+        "brief": render_investor_brief(bundle),
         "arguments": [a.model_dump(mode="json") for a in bundle["arguments"]],
         "evidence_decisions": manifest.get("evidence_decisions", []),
     }

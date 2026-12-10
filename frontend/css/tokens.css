@@ -1,0 +1,87 @@
+/* VeriDesk Design Tokens — Preserved Stitch Identity (60-30-10)
+ * Midnight Black (#0B0B0C) / Pure White (#FFFFFF) / Lime Green (#C6F432)
+ * Maps 1:1 to Tailwind theme.extend for future P1 React migration.
+ */
+
+:root {
+  /* Core brand palette */
+  --midnight-black: #0B0B0C;
+  --pure-white: #FFFFFF;
+  --lime-green: #C6F432;
+  --lime-green-hover: #D4FA5A;
+
+  /* Surface & border hierarchy */
+  --surface: #0B0B0C;
+  --surface-container: #121215;
+  --surface-container-high: #18181D;
+  --surface-variant: #222228;
+  --surface-quarantine: #13120F;
+
+  --outline: #2E2E36;
+  --outline-variant: #222228;
+  --outline-strong: #52525E;
+
+  /* Ink & text hierarchy */
+  --on-surface: #FFFFFF;
+  --on-surface-variant: #B8B8C0;
+  --muted: #8A8A94;
+  --on-primary: #0B0B0C;
+
+  /* Restrained semantic states (never Lime Green for success/badges) */
+  --status-ok-text: #E4E4E7;
+  --status-ok-bg: #181F1B;
+  --status-ok-border: #2E4A3D;
+
+  --status-warn-text: #FDE68A;
+  --status-warn-bg: #1F1A0E;
+  --status-warn-border: #59461C;
+
+  --status-danger-text: #FCA5A5;
+  --status-danger-bg: #221214;
+  --status-danger-border: #6B272B;
+
+  --status-neutral-text: #B8B8C0;
+  --status-neutral-bg: #18181D;
+  --status-neutral-border: #2E2E36;
+
+  /* Typography — Instrument Serif across visible UI, monospace strictly for hashes/JSON */
+  --font-editorial: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-mono-tech: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-display-lg: 4rem;        /* 64px */
+  --leading-display-lg: 4.25rem;  /* 68px */
+  --text-display-num: 2.5rem;     /* 40px */
+  --leading-display-num: 2.75rem; /* 44px */
+  --text-headline-lg: 1.875rem;   /* 30px */
+  --leading-headline-lg: 2.25rem; /* 36px */
+  --text-headline-sm: 1.375rem;   /* 22px */
+  --leading-headline-sm: 1.75rem; /* 28px */
+  --text-title-md: 1.1875rem;     /* 19px */
+  --leading-title-md: 1.5rem;     /* 24px */
+  --text-body-md: 1rem;           /* 16px */
+  --leading-body-md: 1.5rem;      /* 24px */
+  --text-label-md: 0.9375rem;     /* 15px */
+  --text-sm: 0.875rem;            /* 14px */
+  --text-xs: 0.8125rem;           /* 13px */
+
+  /* Spacing rhythm */
+  --gutter-xs: 4px;
+  --gutter-sm: 8px;
+  --gutter-md: 16px;
+  --gutter-lg: 24px;
+  --gutter-xl: 32px;
+  --section-gap: 48px;
+  --container-max: 1320px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-default: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 9999px;
+
+  /* Motion */
+  --duration-state: 120ms;
+  --duration-drawer-in: 220ms;
+  --ease-out: ease-out;
+}

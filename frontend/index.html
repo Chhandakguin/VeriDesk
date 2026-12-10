@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VeriDesk — Autonomous Financial Research Institution</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/responsive.css">
+</head>
+<body>
+  <a href="#main-workspace" class="skip-link">Skip to research workspace</a>
+
+  <div class="app-shell">
+    <!-- STICKY TOP NAVIGATION -->
+    <header class="top-nav">
+      <div class="container top-nav-inner">
+        <div class="nav-left">
+          <a href="#top" class="brand-wordmark">VeriDesk</a>
+          <span class="readiness-pill" role="status" aria-live="polite">
+            <span id="readiness-dot" class="status-dot status-dot--neutral" aria-hidden="true"></span>
+            <span id="readiness-label">Checking readiness…</span>
+          </span>
+        </div>
+
+        <div class="nav-right">
+          <span class="nav-subtitle">Research institution</span>
+          <span id="provenance-label" class="provenance-label">Provenance: Awaiting backend</span>
+          <button id="session-toggle-btn" type="button" class="btn btn-outline btn-sm">
+            Session access
+          </button>
+          <button id="export-audit-btn" type="button" class="btn btn-outline btn-sm" disabled>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+            </svg>
+            <span>Export Audit JSON</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- PERSISTENT EDUCATIONAL & PROVENANCE DISCLOSURE STRIP -->
+      <aside class="disclosure-strip" aria-label="Regulatory and provenance disclosure">
+        <div class="container disclosure-inner">
+          <p class="disclosure-text">
+            Educational research and paper simulation only. Losses are possible. No personal investment advice, no real trading, and no human approval layer.
+          </p>
+          <span id="disclosure-mode-badge" class="badge badge--neutral">Mode: Unverified</span>
+        </div>
+      </aside>
+    </header>
+
+    <!-- FIRST VIEWPORT: ATMOSPHERIC EDITORIAL HERO + 3 INSTITUTIONAL PILLARS -->
+    <section id="top" aria-labelledby="hero-headline" class="hero-atmosphere">
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <h1 id="hero-headline" class="hero-headline">
+            Intelligence,<br><em class="italic">verified.</em>
+          </h1>
+          <p class="hero-subtitle">
+            Autonomous financial research. Independent checks. Evidence behind every decision.
+          </p>
+        </div>
+
+        <!-- Dominant Primary CTA (Lime Green focal point when enabled in initial/retry context) -->
+        <div class="hero-cta-block">
+          <button id="hero-run-btn" type="button" class="btn btn-primary btn-lg">
+            <span id="hero-run-label">Run research</span>
+          </button>
+          <p class="hero-disclaimer">
+            Select a session-permitted company below or establish a session to run the committee.
+          </p>
+        </div>
+
+        <!-- 3 Institutional Pillars -->
+        <div class="pillars-grid">
+          <a href="#compliance-risk-heading" class="pillar-card">
+            <h2 class="pillar-title">Compliance</h2>
+            <p class="pillar-desc">Evidence firewall, source verification, and quarantine checks.</p>
+          </a>
+          <a href="#committee-heading" class="pillar-card pillar-card--center">
+            <h2 class="pillar-title">Intelligence</h2>
+            <p class="pillar-desc">Independent specialists, ring cross-examination, and CRO adjudication.</p>
+          </a>
+          <a href="#shock-lab-heading" class="pillar-card">
+            <h2 class="pillar-title">Risk control</h2>
+            <p class="pillar-desc">Deterministic risk engine, paper portfolio, and shock laboratory.</p>
+          </a>
+        </div>
+
+        <a href="#command-bar" aria-label="Scroll to research workspace" class="scroll-cue">
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="6" cy="12" r="1.5"/>
+            <circle cx="12" cy="12" r="1.5"/>
+            <circle cx="18" cy="12" r="1.5"/>
+          </svg>
+        </a>
+      </div>
+    </section>
+
+    <!-- FUNCTIONAL RESEARCH WORKSPACE -->
+    <main id="main-workspace" class="container workspace">
+
+      <!-- GLOBAL STATUS / ERROR / BLOCKERS BANNER -->
+      <div id="global-banner" class="banner" role="alert" aria-live="assertive" hidden>
+        <div class="banner-body">
+          <strong id="global-banner-title" class="banner-title"></strong>
+          <p id="global-banner-message" class="banner-message"></p>
+          <p id="global-banner-meta" class="banner-meta tech-mono"></p>
+        </div>
+        <button id="banner-retry-btn" type="button" class="btn btn-outline btn-sm" hidden>Retry Research</button>
+      </div>
+
+      <!-- SESSION AUTHENTICATION BAR (HttpOnly cookie exchange; never stored in localStorage) -->
+      <section id="session-panel" aria-labelledby="session-heading" class="panel session-panel" hidden>
+        <div class="panel-header">
+          <div>
+            <h2 id="session-heading" class="panel-title">Session Authentication</h2>
+            <p class="panel-subtitle">Authenticate with the server-issued demo passcode to establish an HttpOnly session cookie.</p>
+          </div>
+          <span id="session-status-badge" class="badge badge--neutral">Not authenticated</span>
+        </div>
+        <form id="session-form" class="session-form" autocomplete="off">
+          <div class="field-group">
+            <label for="session-passcode" class="field-label">Demo passcode</label>
+            <input id="session-passcode" name="passcode" type="password" required autocomplete="off" placeholder="Enter server demo passcode" class="input">
+          </div>
+          <div class="field-group">
+            <label for="session-mode" class="field-label">Session mode</label>
+            <select id="session-mode" name="mode" class="input">
+              <option value="fixture">Fixture (fictional data)</option>
+              <option value="real">Real (if rights-cleared)</option>
+            </select>
+          </div>
+          <div class="session-actions">
+            <button id="session-submit-btn" type="submit" class="btn btn-outline">Establish Session</button>
+          </div>
+        </form>
+        <p id="session-error" class="field-error" role="alert" hidden></p>
+      </section>
+
+      <!-- RESEARCH COMMAND BAR -->
+      <section id="command-bar" aria-labelledby="cmd-heading" class="workspace-section command-section">
+        <div class="section-header">
+          <h2 id="cmd-heading" class="section-title">Research Command</h2>
+          <span id="cmd-helper" class="section-meta">Awaiting session-permitted company universe from backend.</span>
+        </div>
+
+        <div class="panel command-grid">
+          <div class="field-group command-company">
+            <label for="company-select" class="field-label">Research subject</label>
+            <select id="company-select" class="input" disabled>
+              <option value="">Awaiting company list…</option>
+            </select>
+          </div>
+
+          <div class="field-group command-meta">
+            <span class="field-label field-label--muted">Data as-of</span>
+            <div id="cmd-asof" class="readonly-well">—</div>
+          </div>
+
+          <div class="field-group command-meta">
+            <span class="field-label field-label--muted">Benchmark</span>
+            <div id="cmd-benchmark" class="readonly-well">—</div>
+          </div>
+
+          <div class="command-action">
+            <button id="primary-run-btn" type="button" class="btn btn-outline btn-full" disabled>
+              <span id="primary-run-label">Run Research Committee</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- AUTONOMOUS PIPELINE TRACKER -->
+      <section aria-labelledby="pipeline-heading" class="workspace-section">
+        <div class="section-header">
+          <h2 id="pipeline-heading" class="section-title">Autonomous Pipeline Tracker</h2>
+          <div class="telemetry-row" aria-live="polite">
+            <span>Run: <strong id="tel-run-id" class="tel-value">—</strong></span>
+            <span>Status: <strong id="tel-status" class="tel-value">Idle</strong></span>
+            <span>Stage: <strong id="tel-stage" class="tel-value">—</strong></span>
+            <span>Model: <strong id="tel-model" class="tel-value">—</strong></span>
+            <span>Tokens: <strong id="tel-tokens" class="tel-value">—</strong></span>
+            <span>Elapsed: <strong id="tel-elapsed" class="tel-value">—</strong></span>
+          </div>
+        </div>
+
+        <ol id="pipeline-stages" class="pipeline-rail" aria-label="Research pipeline stages">
+          <li data-stage="queued" class="stage-step">Queued</li>
+          <li data-stage="ingesting" class="stage-step">Ingesting</li>
+          <li data-stage="verifying" class="stage-step">Verifying</li>
+          <li data-stage="analyzing" class="stage-step">Analyzing</li>
+          <li data-stage="challenging" class="stage-step">Challenging</li>
+          <li data-stage="adjudicating" class="stage-step">Adjudicating</li>
+          <li data-stage="validating" class="stage-step">Validating</li>
+          <li data-stage="risk" class="stage-step">Risk</li>
+          <li data-stage="complete" class="stage-step">Complete</li>
+        </ol>
+      </section>
+
+      <!-- EXECUTIVE RESEARCH SUMMARY -->
+      <section aria-labelledby="exec-summary-heading" class="workspace-section section-divider">
+        <div class="section-header">
+          <h2 id="exec-summary-heading" class="section-title">Executive Research Summary</h2>
+          <span id="exec-provenance" class="section-meta">No active research run</span>
+        </div>
+
+        <div class="grid-12">
+          <!-- Left (7 cols): Plain-Language Investor Brief -->
+          <article class="panel col-span-7 brief-card">
+            <header class="panel-header">
+              <h3 class="panel-title">Plain-language investor brief</h3>
+              <span id="brief-status-tag" class="badge badge--neutral">Awaiting execution</span>
+            </header>
+
+            <dl class="brief-list">
+              <div class="brief-row">
+                <dt class="brief-term">What is known</dt>
+                <dd id="brief-known" class="brief-desc">No verified findings yet. Run the research committee to render admitted evidence.</dd>
+              </div>
+              <div class="brief-row">
+                <dt class="brief-term">Strongest opposing view</dt>
+                <dd id="brief-opposing" class="brief-desc">—</dd>
+              </div>
+              <div class="brief-row">
+                <dt class="brief-term">What remains uncertain</dt>
+                <dd id="brief-uncertain" class="brief-desc">—</dd>
+              </div>
+              <div class="brief-row">
+                <dt class="brief-term">What could invalidate the thesis</dt>
+                <dd id="brief-invalidate" class="brief-desc">—</dd>
+              </div>
+              <div class="brief-row brief-row--last">
+                <dt class="brief-term">Beginner financial glossary</dt>
+                <dd id="brief-glossary" class="brief-desc">Plain-language term definitions returned by Investor Education appear here.</dd>
+              </div>
+            </dl>
+          </article>
+
+          <!-- Right (5 cols): Deterministic Probabilistic Forecast -->
+          <article class="panel panel--department col-span-5 forecast-card">
+            <div class="forecast-top">
+              <header class="panel-header">
+                <h3 class="panel-title">Deterministic probabilistic forecast</h3>
+                <span id="forecast-state-badge" class="badge badge--neutral">Idle</span>
+              </header>
+
+              <div class="forecast-readout">
+                <span id="forecast-prob" class="display-num">—</span>
+                <span id="forecast-eligibility-note" class="forecast-note">No active forecast</span>
+              </div>
+
+              <p id="forecast-event" class="body-muted">
+                Event &amp; horizon: Awaiting backend forecast contract.
+              </p>
+
+              <!-- Monochrome Probability Bar (never Lime Green) -->
+              <div class="prob-bar-wrap" aria-label="Forecast probability scale">
+                <div class="prob-bar-track">
+                  <div id="forecast-bar-fill" class="prob-bar-fill" style="width: 0%;"></div>
+                  <div class="prob-marker prob-marker--50" title="50% reference (no edge)"></div>
+                  <div class="prob-marker prob-marker--55" title="55% policy eligibility heuristic"></div>
+                </div>
+                <div class="prob-bar-labels">
+                  <span>0%</span>
+                  <span>50% reference · 55% policy threshold</span>
+                  <span>100%</span>
+                </div>
+              </div>
+
+              <div id="forecast-abstain-box" class="callout callout--neutral" hidden>
+                <strong class="callout-title">Forecast Abstained</strong>
+                <p id="forecast-abstain-reason" class="callout-text">—</p>
+              </div>
+            </div>
+
+            <dl class="meta-grid-2">
+              <div>
+                <dt class="meta-label">Historical sample (k / n)</dt>
+                <dd id="forecast-sample" class="meta-value">—</dd>
+              </div>
+              <div>
+                <dt class="meta-label">Target session date</dt>
+                <dd id="forecast-date" class="meta-value">—</dd>
+              </div>
+              <div>
+                <dt class="meta-label">Benchmark identifier</dt>
+                <dd id="forecast-benchmark" class="meta-value">—</dd>
+              </div>
+              <div>
+                <dt class="meta-label">Method version</dt>
+                <dd id="forecast-method" class="meta-value">—</dd>
+              </div>
+            </dl>
+          </article>
+        </div>
+      </section>
+
+      <!-- INSTITUTIONAL RESEARCH COMMITTEE -->
+      <section aria-labelledby="committee-heading" class="workspace-section section-divider">
+        <div class="section-header">
+          <h2 id="committee-heading" class="section-title">Institutional Research Committee</h2>
+          <span class="section-meta">Three independent specialists · Ring cross-examination · CRO adjudication</span>
+        </div>
+
+        <!-- 3 Specialist Analyst Cards -->
+        <div class="grid-3">
+          <article class="panel panel--agent" id="card-fundamental">
+            <header class="panel-header">
+              <div>
+                <h3 class="panel-title">Fundamental Intelligence Analyst</h3>
+                <p class="agent-subrole">Negative-space intelligence</p>
+              </div>
+              <span id="stance-fundamental" class="badge badge--neutral">Awaiting</span>
+            </header>
+            <div class="agent-body">
+              <p class="field-label field-label--muted">Evidence-supported findings</p>
+              <p id="findings-fundamental" class="body-muted">No validated findings yet.</p>
+              <p class="field-label field-label--muted mt-sm">Uncertainty</p>
+              <p id="uncertainty-fundamental" class="body-subtle">—</p>
+            </div>
+            <footer class="agent-footer">
+              <div id="claims-fundamental" class="claim-chips" aria-label="Fundamental supporting claims">
+                <span class="text-muted">0 claims</span>
+              </div>
+            </footer>
+          </article>
+
+          <article class="panel panel--agent" id="card-market">
+            <header class="panel-header">
+              <div>
+                <h3 class="panel-title">Market Intelligence Analyst</h3>
+                <p class="agent-subrole">Narrative intelligence</p>
+              </div>
+              <span id="stance-market" class="badge badge--neutral">Awaiting</span>
+            </header>
+            <div class="agent-body">
+              <p class="field-label field-label--muted">Evidence-supported findings</p>
+              <p id="findings-market" class="body-muted">No validated findings yet.</p>
+              <p class="field-label field-label--muted mt-sm">Uncertainty</p>
+              <p id="uncertainty-market" class="body-subtle">—</p>
+            </div>
+            <footer class="agent-footer">
+              <div id="claims-market" class="claim-chips" aria-label="Market supporting claims">
+                <span class="text-muted">0 claims</span>
+              </div>
+            </footer>
+          </article>
+
+          <article class="panel panel--agent" id="card-quant">
+            <header class="panel-header">
+              <div>
+                <h3 class="panel-title">Quantitative Intelligence Analyst</h3>
+                <p class="agent-subrole">Statistical &amp; probabilistic intelligence</p>
+              </div>
+              <span id="stance-quant" class="badge badge--neutral">Awaiting</span>
+            </header>
+            <div class="agent-body">
+              <p class="field-label field-label--muted">Evidence-supported findings</p>
+              <p id="findings-quant" class="body-muted">No validated findings yet.</p>
+              <p class="field-label field-label--muted mt-sm">Uncertainty</p>
+              <p id="uncertainty-quant" class="body-subtle">—</p>
+            </div>
+            <footer class="agent-footer">
+              <div id="claims-quant" class="claim-chips" aria-label="Quantitative supporting claims">
+                <span class="text-muted">0 claims</span>
+              </div>
+            </footer>
+          </article>
+        </div>
+
+        <!-- Ring Cross-Examination -->
+        <div class="panel cross-exam-panel">
+          <h3 class="panel-title">Ring cross-examination</h3>
+          <div class="grid-3 mt-md">
+            <div class="sub-panel">
+              <span class="sub-panel-title">Fundamental challenges Market</span>
+              <p id="cross-f-m" class="body-subtle mt-xs">No validated challenge recorded yet.</p>
+              <p id="cross-f-m-unresolved" class="meta-note mt-xs"></p>
+            </div>
+            <div class="sub-panel">
+              <span class="sub-panel-title">Market challenges Quantitative</span>
+              <p id="cross-m-q" class="body-subtle mt-xs">No validated challenge recorded yet.</p>
+              <p id="cross-m-q-unresolved" class="meta-note mt-xs"></p>
+            </div>
+            <div class="sub-panel">
+              <span class="sub-panel-title">Quantitative challenges Fundamental</span>
+              <p id="cross-q-f" class="body-subtle mt-xs">No validated challenge recorded yet.</p>
+              <p id="cross-q-f-unresolved" class="meta-note mt-xs"></p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Full-Width CRO Adjudication Panel -->
+        <article class="panel panel--cro">
+          <header class="panel-header">
+            <h3 class="panel-title">Chief Research Officer Adjudication</h3>
+            <span class="authority-note">Authority restriction: The CRO cannot override Compliance, deterministic forecasts, or Risk Management.</span>
+          </header>
+          <p id="cro-thesis" class="cro-thesis">Awaiting committee adjudication.</p>
+          <div class="grid-3 cro-details">
+            <div>
+              <span class="meta-label">Conflict resolutions</span>
+              <p id="cro-resolutions" class="body-muted mt-xs">—</p>
+            </div>
+            <div>
+              <span class="meta-label">Preserved disagreement</span>
+              <p id="cro-disagreement" class="body-muted mt-xs">—</p>
+            </div>
+            <div>
+              <span class="meta-label">Accepted evidence references</span>
+              <div id="cro-refs" class="claim-chips mt-xs"><span class="text-muted">—</span></div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- COMPLIANCE AND RISK DEPARTMENTS -->
+      <section aria-labelledby="compliance-risk-heading" class="workspace-section section-divider">
+        <div class="section-header">
+          <h2 id="compliance-risk-heading" class="section-title">Compliance &amp; Risk Departments</h2>
+          <span class="section-meta">Deterministic software authority · Independent of AI committee</span>
+        </div>
+
+        <div class="grid-12">
+          <!-- Left (6 cols): Evidence Firewall -->
+          <article class="panel panel--department col-span-6">
+            <header class="panel-header">
+              <h3 class="panel-title">Evidence Firewall</h3>
+              <div class="counts-row">
+                <span>Admitted: <strong id="fw-admitted-count">0</strong></span>
+                <span class="text-muted">Quarantined/Excluded: <strong id="fw-quarantined-count">0</strong></span>
+              </div>
+            </header>
+
+            <div class="filter-tabs" role="tablist" aria-label="Evidence filter">
+              <button type="button" role="tab" aria-selected="true" data-filter="all" class="tab-btn tab-btn--active">All</button>
+              <button type="button" role="tab" aria-selected="false" data-filter="admitted" class="tab-btn">Admitted</button>
+              <button type="button" role="tab" aria-selected="false" data-filter="excluded" class="tab-btn">Quarantined / Excluded</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table" aria-label="Evidence admission ledger">
+                <thead>
+                  <tr>
+                    <th scope="col">Claim / Evidence</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Origin / Reason</th>
+                    <th scope="col">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody id="firewall-tbody">
+                  <tr>
+                    <td colspan="4" class="empty-cell">No evidence records ingested yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+
+          <!-- Right (6 cols): Paper Portfolio & Independent Risk Engine -->
+          <article class="panel panel--department col-span-6 risk-card">
+            <div class="risk-top">
+              <header class="panel-header">
+                <h3 class="panel-title">Independent Paper Portfolio &amp; Risk Engine</h3>
+                <span id="risk-state-badge" class="badge badge--neutral">Idle</span>
+              </header>
+
+              <div id="risk-veto-callout" class="callout callout--danger" hidden>
+                <strong class="callout-title">Risk Engine Veto / Ineligibility Active</strong>
+                <p id="risk-veto-reason" class="callout-text">—</p>
+              </div>
+
+              <dl class="kpi-grid-3">
+                <div>
+                  <dt class="meta-label">Virtual NAV</dt>
+                  <dd id="risk-nav" class="kpi-value">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Cash allocation</dt>
+                  <dd id="risk-cash" class="kpi-value">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Drawdown</dt>
+                  <dd id="risk-drawdown" class="kpi-value">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Position / sector caps</dt>
+                  <dd id="risk-limits" class="kpi-value">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Simulated fees</dt>
+                  <dd id="risk-fees" class="kpi-value">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Worst stress loss</dt>
+                  <dd id="risk-stress" class="kpi-value">—</dd>
+                </div>
+              </dl>
+
+              <div class="alloc-bar-block">
+                <div class="alloc-bar-header">
+                  <span>Illustrative paper allocation</span>
+                  <span id="risk-alloc-label">Awaiting risk evaluation</span>
+                </div>
+                <div class="prob-bar-track">
+                  <div id="risk-alloc-bar" class="prob-bar-fill" style="width: 0%;"></div>
+                </div>
+                <p class="meta-note">Static illustrative paper allocation only; not executed historical trades or investment advice.</p>
+              </div>
+
+              <!-- Stress-test breakdown table -->
+              <div class="table-wrap mt-md">
+                <table class="data-table" aria-label="Portfolio stress-test scenarios">
+                  <thead>
+                    <tr>
+                      <th scope="col">Stress scenario</th>
+                      <th scope="col">Simulated loss</th>
+                      <th scope="col">Post-shock NAV</th>
+                      <th scope="col">Budget check</th>
+                    </tr>
+                  </thead>
+                  <tbody id="stress-tbody">
+                    <tr>
+                      <td colspan="4" class="empty-cell">No stress-test evaluation yet.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="hash-footer">
+              <div>Policy hash: <span id="risk-policy-hash" class="tech-mono">—</span></div>
+              <div>Positions hash: <span id="risk-positions-hash" class="tech-mono">—</span></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- MARKET SHOCK LABORATORY (ISOLATED ADAPTER BOUNDARY FOR TASK 014) -->
+      <section aria-labelledby="shock-lab-heading" class="shock-lab">
+        <header class="panel-header shock-header">
+          <div>
+            <h2 id="shock-lab-heading" class="section-title">Market Shock Laboratory</h2>
+            <p class="body-muted mt-xs">
+              Quarantined submission boundary for unseen market events, fake allegations, or prompt-injection tests.
+            </p>
+          </div>
+          <div class="shock-badges">
+            <span class="badge badge--neutral">Mode: Controlled replay (P0)</span>
+            <span id="shock-stage-mirror" class="badge badge--neutral">Child run: Idle</span>
+          </div>
+        </header>
+
+        <div class="grid-12">
+          <!-- Untrusted Shock Input -->
+          <form id="shock-form" class="col-span-5 shock-form">
+            <div class="field-group">
+              <div class="label-row">
+                <label for="shock-event-input" class="field-label">Untrusted market event</label>
+                <span id="shock-char-count" class="char-count">0 / 12,000</span>
+              </div>
+              <textarea
+                id="shock-event-input"
+                name="text"
+                rows="5"
+                maxlength="12000"
+                placeholder="Paste an unseen rate notice, rumor, or adversarial text (1–12,000 characters)…"
+                class="input textarea"
+                disabled
+              ></textarea>
+            </div>
+
+            <div class="field-group">
+              <label for="shock-source-input" class="field-label">Optional source hint (max 512 chars)</label>
+              <input
+                id="shock-source-input"
+                name="source_hint"
+                type="text"
+                maxlength="512"
+                placeholder="Treated as an unverified assertion, never proof"
+                class="input"
+                disabled
+              >
+            </div>
+
+            <p id="shock-form-error" class="field-error" role="alert" hidden></p>
+
+            <button id="submit-shock-btn" type="submit" class="btn btn-outline btn-full" disabled>
+              <span id="submit-shock-label">Submit Market Shock</span>
+            </button>
+          </form>
+
+          <!-- Before & After Comparison + Numerical Invariant Proof -->
+          <div class="col-span-7 shock-results">
+            <div class="sub-panel">
+              <div class="panel-header panel-header--compact">
+                <h3 class="panel-title">Before &amp; after comparison</h3>
+                <span id="cmp-comparable-badge" class="badge badge--neutral">Unavailable</span>
+              </div>
+
+              <div class="cmp-grid">
+                <div class="cmp-cell">
+                  <span class="meta-label">Submitted evidence</span>
+                  <span id="cmp-evidence" class="cmp-val">—</span>
+                </div>
+                <div class="cmp-cell">
+                  <span class="meta-label">Forecast p delta</span>
+                  <span id="cmp-prob" class="cmp-val">—</span>
+                </div>
+                <div class="cmp-cell">
+                  <span class="meta-label">Allocation / stress delta</span>
+                  <span id="cmp-stress" class="cmp-val">—</span>
+                </div>
+                <div class="cmp-cell">
+                  <span class="meta-label">CRO thesis / disagreement</span>
+                  <span id="cmp-thesis" class="cmp-val">—</span>
+                </div>
+              </div>
+              <p id="cmp-reason-note" class="meta-note mt-sm">
+                Complete a baseline run and submit a shock event to inspect parent-vs-child deltas.
+              </p>
+            </div>
+
+            <div class="sub-panel">
+              <div class="panel-header panel-header--compact">
+                <h3 class="panel-title">Numerical Invariant Proof</h3>
+                <span id="invariant-status" class="badge badge--neutral">Pending comparison</span>
+              </div>
+              <p class="meta-note">
+                Unchanged hashes alone do not prove invariance; actual numerical forecast and risk outputs must also match.
+              </p>
+              <dl class="hash-compare-grid mt-sm">
+                <div>
+                  <dt class="meta-label">Parent run / snapshot hash</dt>
+                  <dd id="invariant-parent" class="tech-mono hash-line">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Child run / snapshot hash</dt>
+                  <dd id="invariant-child" class="tech-mono hash-line">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Feature &amp; policy hashes</dt>
+                  <dd id="invariant-policy" class="tech-mono hash-line">—</dd>
+                </div>
+                <div>
+                  <dt class="meta-label">Invariant verdict reasons</dt>
+                  <dd id="invariant-reasons" class="body-subtle">—</dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 440PX RIGHT-SIDE EVIDENCE PASSAGE DRAWER (FULL-SCREEN ON MOBILE) -->
+    <dialog id="evidence-drawer" class="drawer" aria-labelledby="evidence-drawer-title">
+      <header class="panel-header drawer-header">
+        <div>
+          <h2 id="evidence-drawer-title" class="panel-title">Evidence Passage</h2>
+          <p id="drawer-source-id" class="meta-note">—</p>
+        </div>
+        <button id="close-drawer-btn" type="button" aria-label="Close evidence drawer" class="btn-icon">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </header>
+
+      <div class="drawer-body">
+        <div id="drawer-loading" class="meta-note" hidden>Loading permitted passage from backend…</div>
+        <div id="drawer-error" class="field-error" role="alert" hidden></div>
+
+        <div class="sub-panel">
+          <span class="meta-label">Permitted source excerpt</span>
+          <blockquote id="drawer-excerpt" class="excerpt-quote">
+            Select a claim or evidence record to inspect its verified passage.
+          </blockquote>
+        </div>
+
+        <dl class="drawer-meta-list">
+          <div class="drawer-meta-row">
+            <dt>Passage locator</dt>
+            <dd id="drawer-locator">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Origin cluster</dt>
+            <dd id="drawer-origin">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Published</dt>
+            <dd id="drawer-pub-time">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Retrieved</dt>
+            <dd id="drawer-ret-time">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Compliance flags</dt>
+            <dd id="drawer-flags">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Admission status</dt>
+            <dd id="drawer-compliance">—</dd>
+          </div>
+          <div class="drawer-meta-row">
+            <dt>Validated source URL</dt>
+            <dd id="drawer-link">—</dd>
+          </div>
+        </dl>
+      </div>
+    </dialog>
+
+    <!-- AUDIT JSON EXPORT DIALOG -->
+    <dialog id="audit-dialog" class="modal" aria-labelledby="audit-dialog-title">
+      <header class="panel-header">
+        <h2 id="audit-dialog-title" class="panel-title">Rights-Filtered Audit JSON Export</h2>
+        <div class="modal-header-actions">
+          <button id="download-audit-btn" type="button" class="btn btn-outline btn-sm" hidden>Download .json</button>
+          <button id="close-audit-btn" type="button" aria-label="Close audit snapshot" class="btn-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <pre id="audit-json-content" class="audit-pre tech-mono">No audit export loaded.</pre>
+    </dialog>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

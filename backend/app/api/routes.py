@@ -284,7 +284,7 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
             blockers.append("missing_gemini_model")
 
     register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
-    real_mode_available = (
+    real_mode_rights_ok = (
         register.is_operation_permitted("nse_mcp_bhavcopy", "retrieval")
         and register.is_operation_permitted("nse_mcp_bhavcopy", "derived_output")
         and register.is_operation_permitted("nse_mcp_bhavcopy", "display_export")
@@ -293,7 +293,10 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         and register.is_operation_permitted("sec_edgar", "derived_output")
         and register.is_operation_permitted("sec_edgar", "display_export")
     )
-    if settings.data_mode == "real" and not real_mode_available:
+    real_mode_available = bool(settings.allow_real_mode and real_mode_rights_ok)
+    if settings.data_mode == "real" and not settings.allow_real_mode:
+        blockers.append("real_mode_disabled_by_deployment_policy")
+    elif settings.data_mode == "real" and not real_mode_rights_ok:
         blockers.append("real_mode_rights_unavailable")
 
     ready = db_ok and not blockers
@@ -334,7 +337,12 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
     if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
         raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
 
-    # Both "fixture" and rights-cleared "real" (ICICIBANK pilot) sessions are permitted.
+    if payload.mode == "real" and not settings.allow_real_mode:
+        raise _api_error(
+            403,
+            code="real_mode_disabled_in_deployment",
+            message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions. Use fictional demonstration mode.",
+        )
 
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     raw_token = secrets.token_urlsafe(32)
@@ -363,6 +371,12 @@ def list_companies(request: Request, session: dict[str, Any] = Depends(_require_
     """Return session-permitted company universe, sector, coverage, and freshness."""
     state = _get_state(request)
     if session.get("mode") == "real":
+        if not state.settings.allow_real_mode:
+            raise _api_error(
+                403,
+                code="real_mode_disabled_in_deployment",
+                message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions.",
+            )
         return {
             "session_id": session["session_id"],
             "data_mode": "real",
@@ -422,6 +436,12 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     repo: ResearchRepository = state.repo
     session_id = session["session_id"]
 
+    if payload.data_mode == "real" and not settings.allow_real_mode:
+        raise _api_error(
+            403,
+            code="real_mode_disabled_in_deployment",
+            message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions. Use fictional demonstration mode.",
+        )
     if payload.data_mode == "real" and session.get("mode") != "real":
         raise _api_error(
             403,

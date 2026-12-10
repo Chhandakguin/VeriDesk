@@ -1294,7 +1294,15 @@ export function renderMarketLabPage(state) {
 
   const subReasons = [];
   const formattedScenario = formatSubmittedScenario(subEv.scenario);
-  if (formattedScenario) subReasons.push(`Hypothetical scenario: ${formattedScenario}`);
+  const isVerifiedOfficialEvent =
+    rawEvStatus === 'verified' || rawEvStatus === 'admitted' || Boolean(cmp.real_shock_assessment);
+  if (formattedScenario) {
+    subReasons.push(
+      isVerifiedOfficialEvent
+        ? `Verified official event: ${formattedScenario}`
+        : `Hypothetical scenario: ${formattedScenario}`,
+    );
+  }
   if (Array.isArray(subEv.reasons)) subReasons.push(...subEv.reasons);
   renderReadableReasons(
     'cmp-evidence-detail',

@@ -959,33 +959,110 @@ class ResearchRepository:
             conn.close()
 
     def get_run_bundle(self, run_id: str, *, session_id: str) -> dict[str, Any]:
-        """Retrieve a complete session-scoped research run bundle."""
+        """Retrieve a complete session-scoped research run bundle in one consistent read transaction."""
         conn = self._connect()
         try:
-            run_row = self._require_run_row(conn, run_id, session_id)
-            run = _parse_run(run_row)
-            manifest = (
-                json.loads(run_row["manifest_json"])
-                if run_row["manifest_json"]
-                else None
-            )
-            usage = json.loads(run_row["usage_json"]) if run_row["usage_json"] else None
-            claim_rows = conn.execute(
-                "SELECT claim_id, admission_status, reason FROM run_claims WHERE run_id = ? ORDER BY claim_id ASC;",
-                (run_id,),
-            ).fetchall()
+            conn.execute("BEGIN DEFERRED;")
+            try:
+                run_row = self._require_run_row(conn, run_id, session_id)
+                run = _parse_run(run_row)
+                manifest = (
+                    json.loads(run_row["manifest_json"])
+                    if run_row["manifest_json"]
+                    else None
+                )
+                usage = json.loads(run_row["usage_json"]) if run_row["usage_json"] else None
+                claim_rows = conn.execute(
+                    "SELECT claim_id, admission_status, reason FROM run_claims WHERE run_id = ? ORDER BY claim_id ASC;",
+                    (run_id,),
+                ).fetchall()
+                stage_rows = conn.execute(
+                    "SELECT * FROM stage_events WHERE run_id = ? ORDER BY sequence ASC;",
+                    (run_id,),
+                ).fetchall()
+                arg_rows = conn.execute(
+                    "SELECT validated_payload_json FROM arguments WHERE run_id = ? ORDER BY rowid ASC;",
+                    (run_id,),
+                ).fetchall()
+                thesis_row = conn.execute(
+                    "SELECT validated_payload_json FROM theses WHERE run_id = ?;",
+                    (run_id,),
+                ).fetchone()
+                forecast_rows = conn.execute(
+                    "SELECT * FROM forecasts WHERE run_id = ? ORDER BY rowid ASC;",
+                    (run_id,),
+                ).fetchall()
+                portfolio_row = conn.execute(
+                    "SELECT * FROM portfolios WHERE run_id = ?;",
+                    (run_id,),
+                ).fetchone()
+                pos_rows = (
+                    conn.execute(
+                        "SELECT * FROM positions WHERE portfolio_id = ? ORDER BY company_id ASC;",
+                        (portfolio_row["portfolio_id"],),
+                    ).fetchall()
+                    if portfolio_row is not None
+                    else []
+                )
+                shock_row = conn.execute(
+                    "SELECT * FROM shocks WHERE child_run_id = ? AND session_id = ?;",
+                    (run_id, session_id),
+                ).fetchone()
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
         finally:
             conn.close()
+
+        stage_events = [
+            StageEvent(
+                run_id=row["run_id"],
+                sequence=row["sequence"],
+                stage=row["stage"],
+                status=row["status"],
+                timestamp=datetime.fromisoformat(row["timestamp"]),
+                sanitized_message=row["sanitized_message"],
+            )
+            for row in stage_rows
+        ]
+        arguments = [
+            AgentArgument.model_validate_json(row["validated_payload_json"])
+            for row in arg_rows
+        ]
+        thesis = (
+            JudgeThesis.model_validate_json(thesis_row["validated_payload_json"])
+            if thesis_row is not None
+            else None
+        )
+        forecasts = [_parse_forecast(row) for row in forecast_rows]
+        portfolio = _parse_portfolio(portfolio_row, pos_rows) if portfolio_row is not None else None
+        shock: ShockEvent | None = None
+        if shock_row is not None:
+            diff_payload = json.loads(shock_row["diff_json"])
+            shock = ShockEvent(
+                shock_id=shock_row["shock_id"],
+                session_id=shock_row["session_id"],
+                parent_run_id=shock_row["parent_run_id"],
+                child_run_id=shock_row["child_run_id"],
+                item_hash=shock_row["item_hash"],
+                permitted_payload=shock_row["permitted_payload"],
+                source_hint=shock_row["source_hint"],
+                mode=diff_payload.get("mode", "controlled"),
+                classification=shock_row["classification"],
+                comparable=bool(diff_payload.get("comparable", False)),
+            )
 
         return {
             "run": run,
             "manifest": manifest,
             "usage": usage,
             "run_claims": [dict(r) for r in claim_rows],
-            "stage_events": self.get_stage_events(run_id, session_id=session_id),
-            "arguments": self.get_arguments(run_id, session_id=session_id),
-            "thesis": self.get_thesis(run_id, session_id=session_id),
-            "forecasts": self.get_forecasts(run_id, session_id=session_id),
-            "portfolio": self.get_portfolio(run_id, session_id=session_id),
-            "shock": self.get_shock_by_child_run(run_id, session_id=session_id),
+            "stage_events": stage_events,
+            "arguments": arguments,
+            "thesis": thesis,
+            "forecasts": forecasts,
+            "portfolio": portfolio,
+            "shock": shock,
         }

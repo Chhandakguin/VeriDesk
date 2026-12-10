@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     session_secret: SecretStr = Field(default=SecretStr(""), repr=False)
     secure_cookies: bool | None = None
     trusted_origins: list[str] = Field(default_factory=list)
+    allow_real_mode: bool = True
 
 
 @lru_cache(maxsize=1)

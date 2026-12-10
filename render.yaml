@@ -1,0 +1,41 @@
+# Render Blueprint for VeriDesk (Zero-Cost Public Python Web Service)
+# Deploy on Render Free Tier — single-process FastAPI + static frontend + ephemeral SQLite.
+# Do NOT commit secrets or wildcard TRUSTED_ORIGINS into this file.
+
+services:
+  - type: web
+    name: veridesk
+    runtime: python
+    plan: free
+    buildCommand: pip install --no-cache-dir -r requirements.in
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATA_MODE
+        value: fixture
+      # Public-hosting source-rights gate: keep false until public redistribution rights
+      # for NSE/RBI market data are explicitly confirmed for hosted multi-user access.
+      - key: ALLOW_REAL_MODE
+        value: "false"
+      - key: MODEL_MODE
+        value: live
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: DATABASE_PATH
+        value: /tmp/veridesk.db
+      - key: SECURE_COOKIES
+        value: "true"
+      - key: DAILY_USD_CAP
+        value: "0"
+      # Set the following four variables manually in the Render Dashboard (never commit values):
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DEMO_PASSCODE
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      # Exact JSON array of allowed HTTPS origins, e.g. ["https://veridesk.onrender.com"] (never "*")
+      - key: TRUSTED_ORIGINS
+        sync: false

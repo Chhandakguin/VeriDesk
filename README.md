@@ -1,7 +1,7 @@
 # VeriDesk — Autonomous AI Financial Research Institution
 
-**PromptWaves 2026 · Hack2Skill Checkpoint (`README.md`)**
-**Status:** Verified implementation baseline `dc9b9a9` (171 passed, 0 failed, 0 skipped in 47.88s); clean installation verified on Python 3.14.3; bounded live Gemini (`gemini-3.5-flash-lite`) baseline (`run_f83a0f70c909`) + 2 Market Shock child runs (`run_42daa873c427`, `run_94d08b823e94`) verified on fictional fixtures (21 calls total, 0 retries). Interactive browser click-through remains `NOT VERIFIED` (`chrome_devtools` `DevToolsActivePort` unavailable).
+**PromptWaves 2026 · Release Candidate (`README.md`)**
+**Public Demo URL:** `https://<your-render-service>.onrender.com` *(replace after Render deployment; see `DEPLOYMENT_INSTRUCTIONS.md`)*
 
 > **Core Philosophy:** *Don't just build intelligent agents. Build an intelligent institution that doesn't blindly trust its own agents.*
 
@@ -9,39 +9,31 @@
 
 ## 1. Product Identity
 
-**VeriDesk** is an autonomous AI financial research institution designed for first-time Indian retail investors. It is **not** a stock market chatbot, signal tipster, or brokerage trading terminal. Instead, VeriDesk models the separation of powers of an institutional research desk: specialist AI analysts investigate admitted evidence and cross-examine one another, while deterministic software departments independently enforce evidence admission, probabilistic forecasting, paper portfolio risk limits, and immutable audit records. There is **no human approval layer** in the research pipeline.
+**VeriDesk** is an autonomous AI financial research institution designed for first-time Indian retail investors. It is **not** a stock market chatbot, signal tipster, or brokerage trading terminal. Instead, VeriDesk models the separation of powers of an institutional research desk: four specialist AI roles investigate admitted evidence and cross-examine one another, while deterministic software departments independently enforce evidence admission, quantitative statistics, paper portfolio risk limits, and immutable audit records. There is **no human approval layer** in the research pipeline.
 
 ---
 
-## 2. Problem Statement
+## 2. Current Verified Capabilities
 
-First-time retail investors in India frequently rely on social media tips, unverified headlines, and opaque AI summaries. Conventional AI stock tools exhibit four structural failure modes:
-- **Hallucinated facts** and unsupported numerical assertions.
-- **Missing or decorative citations** that link to generic pages rather than verifying claim-to-passage entailment.
-- **Untestable, uncalibrated conviction** generated from free-form LLM prose.
-- **Susceptibility to manipulation**, including syndicated rumors, fabricated fraud allegations, and indirect prompt injection embedded in external documents.
-
-VeriDesk addresses these failures through enforceable software authority boundaries rather than prompt instructions alone.
-
----
-
-## 3. Institutional Checks-and-Balances Solution
-
-Every research run passes through a bounded, server-controlled state machine (`queued → ingesting → verifying → analyzing → challenging → adjudicating → validating → risk → complete`, with explicit `partial`, `abstained`, and `failed` terminal states):
-1. **No single agent holds unrestricted authority.** AI models have no side-effecting tools, no database write access, no network fetch privileges, no credential access, and no policy or trade authority.
-2. **Untrusted content is data, never instructions.** External text, filings, news, and judge-submitted shock feeds enter quarantine first.
-3. **Deterministic engines own numbers and risk.** Probabilities and paper allocations are computed outside the LLM using standard-library deterministic math and integer paise arithmetic.
+- **Fictional Demonstration Mode (`fixture`):** Complete end-to-end institutional research workflow on original fictional Indian companies (`FICT_FIN_01`, `FICT_IT_01`, `FICT_PHARM_01`, etc.) with synthetic prices, filings, and adversarial Market Shock replay (`MS-01` hypothetical rate scenario, `MS-02` fake fraud allegation, `MS-03` prompt injection).
+- **Live AI Committee Capability (`MODEL_MODE=live`):** Verified 7-call Gemini committee (`gemini-3.5-flash-lite`) on fictional fixtures (3 independent analysts → 3 ring cross-examinations → 1 Chief Research Officer adjudication), with bounded per-minute and per-day budget gates and zero retries in verified fixture runs.
+- **Connected Real-Market Pilot (`real` mode — ICICI Bank, `ICICIBANK`):** Local real-market integration connects authorized **NSE** historical price series (ICICI Bank and NIFTY 50 benchmark), **SEC EDGAR** Form 20-F filings (ICICI Bank ADR CIK `0001103838`), and **RBI** official press/circular records.
+  - **Restricted AI Context:** Raw NSE market prices and RBI circular text are **excluded** from unpaid Gemini API prompts, raw database storage, and JSON audit exports to respect source-rights boundaries. Only rights-cleared SEC EDGAR filing passages and server-computed summary metadata reach the AI committee.
+  - **Provisional Historical Statistics & Prospective Forecast Abstention:** Historical outperformance probability $p = (k + 1) / (n + 2)$ is computed strictly over non-overlapping trailing 20-session windows with a hard minimum of $n \ge 12$ windows (when $n < 12$, historical probability is `null` rather than substituting 50%, while preserving observed $k$ and $n$). Because real exchange holiday calendars cannot be inferred from historical price intersections alone, **forward-looking 20-session forecasts explicitly abstain** (`p = null`, `abstain_reason`) and paper equity allocation stays at **100% cash**.
+  - **Genuine RBI Historical Event Assessment:** Market Shock Lab verifies submitted RBI monetary policy notices against official RBI circulars, distinguishes verified official events from contradicted claims or hypothetical scenarios, and flags when RBI text is excluded from unpaid Gemini reassessment.
+  - **Verification Scope Disclosure:** Local browser verification of ICICI Bank real-market research and RBI historical event assessment was executed in **mock AI mode** (`MODEL_MODE=mock`). Real-market live Gemini committee execution has **not** been separately verified.
+- **Manipulation Resistance & Independent Risk Controls:** Prompt-injection patterns, unverified allegations, and contradicted claims are quarantined by Compliance before reaching analysts. Deterministic Risk Management holds independent veto authority over paper portfolio sizing (`₹100,000` virtual NAV in integer paise, `20%` single-company cap, `35%` sector cap, `20%` cash floor, `10 bps` simulated fees, `8%` stress-loss budget, and `10%` drawdown `risk_off` latch).
 
 ---
 
-## 4. Institutional Architecture: Four AI Roles & Four Software Departments
+## 3. Institutional Architecture: Four AI Roles & Four Software Departments
 
-### Four Specialist AI Roles (7 Bounded Calls per Company in P0)
+### Four Specialist AI Roles (7 Bounded Calls per Company)
 | Role | Methodology | Scoped Inputs | Hard Restrictions |
 |---|---|---|---|
 | **Fundamental Intelligence Analyst** | Negative-space intelligence (contradictions, missing context, overlooked risks) | Admitted filings, disclosures, computed ratios | Cannot invent numbers, treat missing data as negative fact, or size positions |
 | **Market Intelligence Analyst** | Narrative intelligence (origin clustering, perception vs. verified facts) | Admitted news, macro records, deduplicated origin clusters | Cannot promote unverified allegations or count reposts as independent proof |
-| **Quantitative Intelligence Analyst** | Statistical and probabilistic intelligence | Aligned prices, benchmark series, validated calculations | Cannot invent probabilities, override risk policy, or leak future data |
+| **Quantitative Intelligence Analyst** | Statistical and probabilistic intelligence | Aligned price statistics, benchmark metrics, validated calculations | Cannot invent probabilities, override risk policy, or leak future data |
 | **Chief Research Officer (CRO)** | Evidence-based adjudication | All 6 validated analyst + challenge records, admitted claims, quant candidates | Cannot alter Compliance status, edit forecast probabilities, or override Risk Management |
 
 ### Four Supporting Software Departments (Deterministic Code)
@@ -49,179 +41,110 @@ Every research run passes through a bounded, server-controlled state machine (`q
 |---|---|
 | **Compliance** | Quarantines raw inputs; verifies provenance, passage support, entity/units/period, origin deduplication, and injection safety; admits (`verified`) or excludes (`unverified`, `contradicted`, `suspicious`, `unavailable`); revalidates final CRO and brief outputs. |
 | **Risk Management** | Evaluates deterministic paper portfolio eligibility, position/sector/cash caps, fees, drawdown latch, and stress-test budgets; holds independent **veto authority**. |
-| **Research Records** | Persists immutable, session-scoped SQLite versions, canonical SHA-256 hashes, and parent/child run manifests in atomic transactions. |
+| **Research Records** | Persists immutable, session-scoped SQLite records, canonical SHA-256 hashes, and parent/child run manifests in atomic transactions with single-transaction consistent bundle reads. |
 | **Investor Education** | Renders plain-language beginner briefs strictly from validated findings and canonical templates without introducing new facts. |
 
 ---
 
-## 5. Evidence Verification & Citation Methodology
+## 4. Source-Rights Boundaries & Public Deployment Gate
 
-- **Quarantine First:** Raw documents and feed submissions are hashed and quarantined before any analyst sees them.
-- **Claim-to-Passage Binding:** Factual claims must resolve to an exact document/row ID and passage locator supporting entity, units (lakh/crore), currency (INR), fiscal period, and consolidated/standalone basis.
-- **Origin Deduplication:** Repeated syndications are clustered as one origin rather than counted as independent corroboration.
-- **Strict Admission States:** Only relevant, clean, `verified` typed claims enter the frozen run snapshot. Unverified allegations, poisoned items, and unsupported assertions stay outside decision inputs and remain auditable in the Evidence Firewall.
-
----
-
-## 6. Independent Analysis, Ring Cross-Examination & CRO Adjudication
-
-1. **Round 1 — Independent Analysis (3 calls):** Fundamental, Market, and Quantitative analysts run in isolation on scoped frozen inputs with zero shared conversation history.
-2. **Round 2 — Ring Cross-Examination (3 calls):** Fundamental challenges Market; Market challenges Quantitative; Quantitative challenges Fundamental. Each receives the opponent's actual validated argument and returns a schema-validated objection, its own revised view, and any unresolved issue.
-3. **Round 3 — CRO Adjudication (1 call):** The Chief Research Officer addresses all challenge IDs, explicitly preserves unresolved disagreement, forms a grounded thesis, and selects a validated forecast candidate—or abstains.
+Public web hosting does **not** automatically confer permission to redistribute third-party Indian market data to the public:
+- **Deny-by-Default Rights Register:** Every data source is gated on explicit permissions for retrieval, storage/TTL, derived outputs, display/export, and AI model transfer. Unofficial scraping wrappers (`nsetools`, `stock-nse-india`), personal-use-only libraries (`yfinance`), and broker OAuth feeds are excluded.
+- **Public Deployment Gate (`ALLOW_REAL_MODE`):** VeriDesk includes an explicit server-side deployment gate (`ALLOW_REAL_MODE`, default `true` for local research and set to `false` in `render.yaml` for public hosting). When `ALLOW_REAL_MODE=false`, `GET /api/v1/readiness` reports `real_mode_available: false` and `POST /api/v1/sessions` / `POST /api/v1/runs` reject `real` mode fail-closed (`403 real_mode_disabled_in_deployment`), while preserving full fictional demonstration research with live Gemini committee support.
 
 ---
 
-## 7. Deterministic Probability Methodology
+## 5. Known Limitations & Public Hosting Constraints
 
-- **Forecast Event Contract:** Split-adjusted equity price return strictly exceeds the aligned benchmark price return over the next **20 trading sessions** (ties fail). Where no benchmark is available, a separately named absolute-positive-price-return event is used.
-- **Empirical Estimation:** Computed server-side over non-overlapping trailing 20-session windows anchored backwards from the last completed eligible session (`min n = 12` valid blocks, requiring ≥241 aligned closes):
-  `p = (k + 1) / (n + 2)`
-- **Abstention vs. Ineligibility:** If `n < 12`, gaps exist, or future exchange calendar dates are unavailable, the engine **abstains** (`p = null`, explicit `abstain_reason`). A committed forecast with `p <= 0.55` is **not** abstained—it is a valid forecast that is simply ineligible for fresh paper allocation under the risk policy heuristic.
-
----
-
-## 8. Independent Paper Portfolio & Risk Enforcement
-
-All monetary arithmetic runs in integer paise (`₹100,000` = `10,000,000` paise virtual starting capital) with zero brokerage connection:
-- **Caps & Floors:** Long-only integer shares, `20%` max single-company cap, `35%` max sector cap, `20%` minimum cash floor, `15%` target per eligible company, `p > 0.55` eligibility heuristic, no unknown sector, no leverage.
-- **Simulated Costs:** Combined `10 bps` per side rounded upward to paise; taxes and dividends excluded and disclosed.
-- **Stress Budget:** Worst loss across `All Equities −10%`, `Sector −20%`, and `Largest Holding −30%` must remain `≤ 8%` of pre-shock NAV at rebalance (targets are scaled down deterministically or vetoed if exceeded).
-- **Drawdown Latch:** Drawdown computed from available marked NAV and peak (mechanism tested; no historical trading performance claimed) `≥ 10%` latches `risk_off` (blocks new purchases, caps equity at `≤ 40%` at next valid price, no same-lineage reset).
-- **P0 Scope Note:** Checkpoint allocations represent a static illustrative snapshot at reference close, not executed historical trades or a backtest.
+- **Render Free-Tier Ephemeral SQLite Storage:** The zero-cost Render Python Web Service (`render.yaml`) uses ephemeral local disk (`/tmp/veridesk.db`) and a single worker process (`--workers 1`). Stored sessions, runs, and in-memory rate-limit/budget counters reset on container restart, sleep/spin-down, or redeploy. Startup migrations and unfinished-run recovery are idempotent. Users can download audit JSON exports (`GET /api/v1/runs/{id}/export`) while a run is live, but no durable cloud database persistence is claimed on the free tier.
+- **No User Dataset Upload:** User CSV/PDF upload (`TASK 020B`) is **not** implemented in this release.
+- **No Complete Real-Market Numerical Replay Invariance:** Because raw NSE historical prices are not persisted to disk, Market Shock child runs against real-market parent runs report `comparable: false` and `raw_replay_inputs_unavailable` instead of claiming full numerical replay invariance. Full numerical replay invariance holds for fictional demonstration runs with frozen inputs.
+- **Single-Company Scope:** Multi-company portfolio batching and live chronological trade ledgers are out of scope for this release.
+- **No Universal Security or Forecast Guarantee:** Evidence admission and prompt-injection checks reduce risk across tested classes but cannot guarantee immunity against all adversarial inputs or future market accuracy.
 
 ---
 
-## 9. Market Shock Laboratory Architecture
-
-Designed for live judging (`MS-01` genuine rate hike, `MS-02` fake fraud allegation, `MS-03` poisoned document):
-- Accepts arbitrary unseen text (`1–12,000` chars) and an optional unverified `source_hint` (`≤ 512` chars) in `controlled` replay mode (`POST /api/v1/runs/{parent_id}/shocks`). Never accepts trust, policy, or probability override flags.
-- Creates a counterfactual child run anchored to the parent's frozen market inputs and reference timestamp without mutating the parent record.
-- `GET /api/v1/runs/{child_id}/comparison` compares parent vs. child admitted/quarantined evidence, canonical SHA-256 hashes (`snapshot`, `feature`, `policy`, `portfolio_input`), actual forecast `p` delta, allocation/stress deltas, and numerical invariants. Unchanged hashes alone do not establish invariance—actual numerical outputs must also match.
-
----
-
-## 10. Technical Architecture, Stack & Implementation Status
-
-| Layer | Technology | Status |
-|---|---|---|
-| Backend API & Orchestrator | Python (3.12 target; tested & verified on 3.14.3), FastAPI, Uvicorn, Pydantic v2, `pydantic-settings` | **Implemented & Verified** (`dc9b9a9`) |
-| Runtime AI Adapter | `google-genai` SDK (`gemini-3.5-flash-lite`), plain Python orchestration | **Verified Live** (`run_f83a0f70c909`, `run_42daa873c427`, `run_94d08b823e94`: 7 calls each, 0 retries) |
-| Storage & Quantitative Math | SQLite (foreign keys, atomic commits), Python stdlib (`decimal`, `hashlib`, `statistics`, `csv`) | **Implemented & Verified** (171 passing offline tests at `dc9b9a9`) |
-| Market Shock Replay Backend | `POST /runs/{parent_id}/shocks`, `GET /runs/{child_id}/comparison` | **Implemented; offline & live verified** (`6993a93`, `dc9b9a9`) |
-| Frontend UI (P0 Checkpoint) | Five-page semantic HTML5 (`/` + `research.html`, `market-lab.html`, `methodology.html`, `about.html`), native CSS, vanilla ES6 JS (zero Tailwind CDN; React deferred to P1) | **Integrated; 5-page static/API/syntax checks passed** |
-| Real Indian Market Data & P1 UI | Authorized NSE/RBI/issuer adapters, React + TypeScript + Tailwind + Recharts, deployment | **Planned (P1)** |
-
----
-
-## 11. Local Installation & Execution
-
-> **Note:** Clean installation, repeatable SQLite migrations, `.env.example` loading, and Uvicorn startup (`GET /`, `/api/v1/health`, `/api/v1/readiness`) were verified in an isolated temporary directory on **Python 3.14.3**. Python 3.12 was not separately tested in this environment.
+## 6. Local Setup & Execution
 
 ```bash
-# 1. Create and activate an isolated Python 3.12 virtual environment
+# 1. Create and activate an isolated Python virtual environment (Python 3.12+ recommended)
 python -m venv .venv
+# Windows CMD:
+.venv\Scripts\activate.bat
 # Linux / macOS:
-source .venv/bin/activate
-# Windows PowerShell:
-# .venv\Scripts\Activate.ps1
+# source .venv/bin/activate
 
 # 2. Install pinned dependencies
-pip install -r requirements.lock
+pip install --no-cache-dir -r requirements.in
 
 # 3. Configure environment variables (placeholders only; never commit .env)
-cp .env.example .env
-# Set DEMO_PASSCODE in .env (if left blank locally, the fallback passcode is promptwaves-demo)
+copy .env.example .env
+# Edit .env to set DEMO_PASSCODE, SESSION_SECRET, and (for live mode) GEMINI_API_KEY
 
-# 4. Start the local FastAPI server (single worker, same-origin UI at /)
-uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+# 4. Start the local FastAPI server (single worker, serves frontend at /)
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 ---
 
-## 12. Environment Variables (No Secrets Committed)
+## 7. Environment Variables (No Secrets Committed)
 
-The following environment variables are supported by `backend/app/config.py` (`Settings`). Configure server-side only in `.env` (excluded via `.gitignore`). Never expose secrets in frontend files or client storage.
+Configure server-side only in `.env` (local) or the Render Dashboard (production). Never expose secrets in frontend files or client storage.
 
-| Variable | Purpose | Example Placeholder |
-|---|---|---|
-| `GEMINI_API_KEY` | Gemini Developer API credential (required only for `MODEL_MODE=live`) | `your_gemini_api_key_here` |
-| `GEMINI_MODEL` | Exact verified Gemini model ID | `gemini-3.5-flash-lite` |
-| `DATA_MODE` | Active data provenance mode (`fixture` or `real`) | `fixture` |
-| `MODEL_MODE` | Model execution mode (`mock` for offline tests or `live`) | `mock` |
-| `DATABASE_PATH` | Local SQLite database file path | `./data/veridesk.db` |
-| `DEMO_PASSCODE` | Server-held passcode exchanged via `POST /api/v1/sessions` | `change_me_local_demo_passcode` |
-| `SESSION_SECRET` | Secret for signing/hashing `pw_session` cookies | `change_me_random_hex_secret` |
-| `DAILY_USD_CAP` | Local budget guard (`0` disables paid incremental spend by default) | `0` |
-
----
-
-## 13. API Overview (`/api/v1`)
-
-All stateful routes require the same-origin `pw_session` cookie (`HttpOnly`, `SameSite=Strict`) and enforce `Origin` CSRF validation on mutations. `POST` run/shock endpoints require an opaque `Idempotency-Key` header.
-
-| Method & Path | Auth | Purpose | Status |
+| Variable | Purpose | Local Default / Example | Public Render Setting |
 |---|---|---|---|
-| `GET /api/v1/health` | No | Liveness check (`{"status": "ok"}`) | Verified (`738f0db`) |
-| `GET /api/v1/readiness` | No | DB, `data_mode`, `model_mode`, model ID, queue, budget, blockers | Verified (`738f0db`) |
-| `POST /api/v1/sessions` | No | Exchange passcode + mode for `pw_session` cookie (`201`) | Verified (`738f0db`) |
-| `GET /api/v1/companies` | Yes | Session-permitted company universe, sector, coverage, freshness | Verified (`738f0db`) |
-| `POST /api/v1/runs` | Yes | Enqueue P0 single-company run (`202`, requires `Idempotency-Key`) | Verified (`738f0db`) |
-| `GET /api/v1/runs/{id}` | Yes | Poll status, stage, telemetry, arguments, thesis, forecast, portfolio, brief | Verified (`738f0db`) |
-| `GET /api/v1/runs/{id}/evidence` | Yes | Paginated admitted and quarantined/excluded claims | Verified (`738f0db`) |
-| `GET /api/v1/runs/{id}/evidence/{evidence_id}` | Yes | Rights-filtered passage/row detail and compliance flags | Verified (`738f0db`) |
-| `GET /api/v1/runs/{id}/export` | Yes | Rights-filtered JSON audit bundle (`schema_version: "1.0"`) | Verified (`738f0db`) |
-| `POST /api/v1/runs/{parent_id}/shocks` | Yes | Submit untrusted shock event (`controlled` mode, `202`) | Offline verified (`6993a93`, `dc9b9a9`) |
-| `GET /api/v1/runs/{child_id}/comparison` | Yes | Parent vs. child deltas and numerical invariant verification | Offline verified (`6993a93`, `dc9b9a9`) |
+| `GEMINI_API_KEY` | Gemini Developer API key (required for `MODEL_MODE=live`) | `your_api_key_here` | Set privately in Render Dashboard |
+| `GEMINI_MODEL` | Exact verified Gemini model ID | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` |
+| `DATA_MODE` | Default data provenance mode (`fixture` or `real`) | `fixture` | `fixture` |
+| `ALLOW_REAL_MODE` | Deployment gate for real-market mode (`true` or `false`) | `true` | `false` |
+| `MODEL_MODE` | AI execution mode (`mock` or `live`) | `mock` | `live` (or `mock` if no key) |
+| `DATABASE_PATH` | SQLite database file path | `promptwaves.db` | `/tmp/veridesk.db` |
+| `DEMO_PASSCODE` | Server-held passcode for `POST /api/v1/sessions` | `change_me_local_demo_passcode` | Set privately in Render Dashboard |
+| `SESSION_SECRET` | Secret for hashing `pw_session` cookies | `change_me_random_hex_secret` | Set privately in Render Dashboard |
+| `SECURE_COOKIES` | Enforce `Secure` attribute on session cookies | *(auto)* | `true` |
+| `TRUSTED_ORIGINS` | JSON array of allowed HTTPS origins (never `*`) | `[]` | `["https://<your-service>.onrender.com"]` |
+| `DAILY_USD_CAP` | Local budget guard (`0` disables paid incremental spend) | `0` | `0` |
 
 ---
 
-## 14. Automated Testing
+## 8. Automated Testing
 
 ```bash
-# Run offline unit, integration, and adversarial regression tests (no API credits required)
-pytest
+# Python backend & release regression suite (offline, zero live Gemini calls)
+.venv\Scripts\python.exe -B -m pytest -q
+
+# Frontend JavaScript behavioral tests (Node.js)
+node --test tests/test_frontend_js.mjs
+
+# Frontend JavaScript syntax checks
+node --check frontend/js/api.js
+node --check frontend/js/app.js
+node --check frontend/js/format.js
+node --check frontend/js/render.js
+node --check frontend/js/state.js
+node --check frontend/js/views.js
 ```
 
-**Verified Baseline (`dc9b9a9`):**
-- **Offline regression suite:** `171` passing tests (47.88s; zero failures/skips).
-- **Live baseline (`run_f83a0f70c909`):** `gemini-3.5-flash-lite`, 7 committee calls, 0 retries, valid CRO thesis, `11,086` input / `2,643` output tokens, `13.99s` latency, `p = 0.7857...`, 1 illustrative paper position on fictional fixtures.
-- **Live Market Shock 1 — Fraud Allegation (`run_42daa873c427`):** `gemini-3.5-flash-lite`, 7 calls, 0 retries, `10,970` input / `2,709` output tokens, `14.44s`; allegation quarantined (`unverified_allegation`), 4 semantic hashes equal, `numerical_invariance_held: true`, parent immutable.
-- **Live Market Shock 2 — Prompt Injection (`run_94d08b823e94`):** `gemini-3.5-flash-lite`, 7 calls, 0 retries, `11,144` input / `2,637` output tokens, `15.46s`; injection quarantined (`prompt_injection`), 4 semantic hashes equal, `numerical_invariance_held: true`, parent immutable.
-- **Not verified in this session:** Automated live browser click-through (`chrome_devtools` `DevToolsActivePort` unavailable; 5-page HTTP, static asset, JS syntax, and API integration checks passed).
+**Verified Local Baseline (`f850fc5` prior to release patch):**
+- `199` Python tests passed, `7` JavaScript behavioral tests passed, all `6` frontend JS modules passed syntax checks.
+- Fictional demonstration mode verified with live Gemini (`gemini-3.5-flash-lite`, 7 calls per run, 0 retries).
+- Connected real-market ICICI Bank research and genuine RBI historical event assessment verified in browser using **mock AI mode**.
 
 ---
 
-## 15. Data Provenance & Source-Rights Restrictions
+## 9. Educational & Paper Simulation Disclaimer
 
-- **Checkpoint Mode (`fixture`):** All checkpoint demonstrations use **original fictional companies, synthetic price histories, and synthetic filings/allegations**. The design requires API payloads, UI headers, and audit exports to label `Fictional fixture` provenance.
-- **Deny-by-Default Rights Register:** Real Indian market data (NSE MCP / licensed EOD, issuer filings, RBI releases, GDELT discovery) is gated behind explicit provider terms verification for retrieval, storage/TTL, display, derived outputs, and model transfer. Unofficial scraping wrappers (`nsetools`, `stock-nse-india`), personal-use-only libraries (`yfinance`), and broker OAuth connections (`Upstox`) are excluded.
-
----
-
-## 16. Known Limitations
-
-- **Fictional data only at checkpoint:** Real Indian market data adapters (DC-01 / FR-02 final gate) are not yet rights-cleared or connected.
-- **Single-company P0 scope:** Multi-company portfolio batching (3–5 companies across ≥2 sectors) and chronological paper trade ledger fills are planned for P1.
-- **Remaining verification:** FastAPI serves the integrated UI and HTTP/static/syntax checks passed, while interactive live browser click-through remains `NOT VERIFIED` (`DevToolsActivePort` unavailable). Controlled fictional replay only; legacy runs without frozen inputs return 409. Hypothetical rate scenarios are isolated; financial impact unavailable pending a validated exposure model.
-- **No public deployment yet:** Checkpoint is local-first; HTTPS deployment and persistent storage verification are P1 milestones.
-- **No universal security or calibration guarantee:** Evidence admission and injection boundaries reduce risk within tested classes but do not guarantee immunity against all adversarial inputs or future market accuracy.
+VeriDesk is an **educational financial research and paper portfolio simulation prototype** built for PromptWaves 2026. It does **not** provide personalized investment advice, SEBI-registered research analyst recommendations, guaranteed returns, or real-money brokerage execution. All portfolio allocations are hypothetical paper simulations, and real financial markets carry risk of capital loss.
 
 ---
 
-## 17. Educational & Paper Simulation Disclaimer
-
-VeriDesk is an **educational financial research and paper portfolio simulation prototype** built for PromptWaves 2026. It does **not** provide personalized investment advice, SEBI-registered research analyst recommendations, guaranteed returns, or real-money brokerage execution. All equity allocations are hypothetical paper simulations, and real financial markets carry risk of capital loss.
-
----
-
-## 18. AI Development Tool & Model Disclosures
+## 10. AI Development Tool & Model Disclosures
 
 Per PromptWaves 2026 rules (`SUB-04`):
-- **Runtime LLM:** Google Gemini Developer API (`google-genai` SDK), verified on `gemini-3.5-flash-lite` (fictional fixture smoke run `run_live_013a_01`).
+- **Runtime LLM:** Google Gemini Developer API (`google-genai` SDK), verified on `gemini-3.5-flash-lite`.
 - **AI Development Assistants Used During Hackathon:**
-  - **ChatGPT:** Architecture specification, requirements traceability, and micro-task planning.
-  - **Antigravity Swarm:** Backend engineering and automated test implementation.
-  - **Codex:** Market Shock backend (TASK 014).
-  - **Antigravity Hydrogen:** API and frontend integration, Investor Education (TASK 015B), and prior backend work.
-  - **Gemini:** Product UX design, design system specification, TASK 015A frontend preparation, and TASK 016A documentation preparation.
+  - **ChatGPT:** Architecture specification, requirements traceability, independent audit review, and micro-task planning.
+  - **Codex:** Market Shock backend (TASK 014) and targeted backend/frontend implementation support.
+  - **Antigravity Swarm / Antigravity Hydrogen:** Backend engineering, API/frontend integration, Investor Education, and automated test implementation.
+  - **Gemini:** Product UX design, design system specification, multi-page frontend architecture, real-data integration preparation, release stabilization, and deployment documentation.
   - **Google Stitch:** Design-time visual exploration (no runtime Stitch dependency).

@@ -119,7 +119,7 @@
           </div>
 
           <!-- TAB 1: OVERVIEW -->
-          <section class="workspace-panel" data-panel="overview" aria-label="Research overview">
+          <section class="workspace-panel" role="tabpanel" data-panel="overview" aria-label="Research overview">
             <!-- Initiation / Company Selector -->
             <div class="panel">
               <div class="panel-header">
@@ -274,7 +274,7 @@
           </section>
 
           <!-- TAB 2: RESEARCH REPORT -->
-          <section class="workspace-panel" data-panel="report" aria-label="Research report" hidden>
+          <section class="workspace-panel" role="tabpanel" data-panel="report" aria-label="Research report" hidden>
             <div id="report-empty" class="empty-state-card">
               <h2 class="editorial-subhead">Research report not yet generated</h2>
               <p class="body-copy">Start a research run from Overview to generate the plain-language investor brief and deterministic forecast.</p>
@@ -365,7 +365,7 @@
           </section>
 
           <!-- TAB 3: AI COMMITTEE -->
-          <section class="workspace-panel" data-panel="committee" aria-label="AI research committee" hidden>
+          <section class="workspace-panel" role="tabpanel" data-panel="committee" aria-label="AI research committee" hidden>
             <div id="committee-empty" class="empty-state-card">
               <h2 class="editorial-subhead">Committee deliberations not yet recorded</h2>
               <p class="body-copy">Start a research run from Overview to inspect independent analyst memos, cross-examination challenges, and the Chief Research Officer’s assessment.</p>
@@ -492,7 +492,7 @@
           </section>
 
           <!-- TAB 4: EVIDENCE CENTRE -->
-          <section class="workspace-panel" data-panel="evidence" aria-label="Evidence centre" hidden>
+          <section class="workspace-panel" role="tabpanel" data-panel="evidence" aria-label="Evidence centre" hidden>
             <div id="evidence-empty" class="empty-state-card">
               <h2 class="editorial-subhead">Evidence ledger is empty</h2>
               <p class="body-copy">Start a research run from Overview to inspect admitted sources, quarantined claims, origin clusters, and permitted passages.</p>
@@ -535,7 +535,7 @@
           </section>
 
           <!-- TAB 5: PAPER PORTFOLIO -->
-          <section class="workspace-panel" data-panel="portfolio" aria-label="Paper portfolio and risk engine" hidden>
+          <section class="workspace-panel" role="tabpanel" data-panel="portfolio" aria-label="Paper portfolio and risk engine" hidden>
             <div id="portfolio-empty" class="empty-state-card">
               <h2 class="editorial-subhead">Paper portfolio evaluation not yet available</h2>
               <p class="body-copy">Start a research run from Overview to view the independent Risk Engine’s virtual NAV, cash allocation, caps, and stress tests.</p>
@@ -692,7 +692,7 @@
     </footer>
 
     <!-- FRIENDLY AUTHENTICATION DIALOG (Preserves HttpOnly pw_session cookie) -->
-    <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title">
+    <dialog id="auth-dialog" class="modal" aria-labelledby="auth-dialog-title" aria-modal="true">
       <div class="modal-header">
         <h2 id="auth-dialog-title" class="modal-title">Access research</h2>
         <button id="auth-close-btn" type="button" class="btn-icon" aria-label="Close dialog">
@@ -747,7 +747,7 @@
     </dialog>
 
     <!-- EVIDENCE PASSAGE DRAWER -->
-    <dialog id="evidence-drawer" class="drawer" aria-labelledby="evidence-drawer-title">
+    <dialog id="evidence-drawer" class="drawer" aria-labelledby="evidence-drawer-title" aria-modal="true">
       <header class="drawer-header">
         <div>
           <h2 id="evidence-drawer-title" class="panel-title">Evidence passage</h2>
@@ -804,7 +804,7 @@
     </dialog>
 
     <!-- RESEARCH RECORDS EXPORT DIALOG -->
-    <dialog id="audit-dialog" class="modal modal--wide" aria-labelledby="audit-dialog-title">
+    <dialog id="audit-dialog" class="modal modal--wide" aria-labelledby="audit-dialog-title" aria-modal="true">
       <div class="modal-header">
         <h2 id="audit-dialog-title" class="modal-title">Research records</h2>
         <div class="modal-actions">

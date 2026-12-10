@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from backend.app.records.repository import ResearchRepository
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ApiError
 from backend.app.sources.registry import SourceRightsRegister
+
+logger = logging.getLogger(__name__)
 
 MAX_PENDING_RUNS = 4
 
@@ -156,6 +159,31 @@ class BoundedRunWorker:
                     shock_raw_text=item.shock_raw_text,
                     shock_source_hint=item.shock_source_hint,
                 )
+            except Exception:
+                logger.exception("Unhandled exception executing research run %s", item.run_id)
+                try:
+                    fallback_repo = ResearchRepository(self.db_path)
+                    err = ApiError(
+                        code="worker_execution_error",
+                        message="Research run failed unexpectedly during background execution.",
+                        stage="failed",
+                        retryable=True,
+                        request_id=item.run_id,
+                    )
+                    fallback_repo.update_run_stage(
+                        run_id=item.run_id,
+                        session_id=item.session_id,
+                        stage="failed",
+                        status="failed",
+                        stage_status="failed",
+                        sanitized_message="Run failed due to an unexpected worker execution error.",
+                        error=err,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to persist terminal failure state for research run %s",
+                        item.run_id,
+                    )
             finally:
                 with self._lock:
                     self._active_run_id = None

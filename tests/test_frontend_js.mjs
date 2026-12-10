@@ -732,6 +732,7 @@ test('TASK 020A.1: real-market abstained forecast handles provisional/null histo
       submitted_evidence: {
         status: 'verified',
         classification: 'verified',
+        scenario: 'RBI/2026-27/322 (+50 bps)',
         reasons: ['verified_rbi_official_circular', 'historical_event_assessment'],
       },
       forecast: { probability_delta: null, probability_delta_status: 'undefined_abstained_forecast' },
@@ -750,4 +751,7 @@ test('TASK 020A.1: real-market abstained forecast handles provisional/null histo
   assert.match(globalThis.document.getElementById('cmp-thesis').textContent, /AI committee reassessed: No/i);
   assert.match(formatReasonCode('raw_replay_inputs_unavailable'), /raw NSE prices are not retained/i);
   assert.match(formatReasonCode('submitted_text_contradicts_official_rbi_circular'), /contradicts/i);
+  const evidenceDetailItems = globalThis.document.getElementById('cmp-evidence-detail').children.map((c) => c.textContent).join(' | ');
+  assert.match(evidenceDetailItems, /Verified official event: RBI\/2026-27\/322/);
+  assert.doesNotMatch(evidenceDetailItems, /Hypothetical scenario: RBI\/2026-27\/322/);
 });

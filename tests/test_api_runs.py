@@ -76,6 +76,16 @@ def test_T_NFR07_04_api_full_mock_run_evidence_and_export(tmp_path: Path) -> Non
 
         final_run = _poll_until_terminal(client, run_id)
         assert final_run["status"] == "completed"
+        assert final_run["company_ids"] == ["FICT_IND_01"]
+        assert final_run["policy"]["max_position_pct"] == 0.2
+        assert final_run["policy"]["max_sector_pct"] == 0.35
+        assert final_run["policy"]["min_cash_pct"] == 0.2
+        assert final_run["policy"]["target_position_pct"] == 0.15
+        assert final_run["policy"]["eligibility_min_p"] == 0.55
+        assert final_run["policy"]["fee_bps"] == 10
+        assert final_run["policy"]["stress_max_loss_pct"] == 0.08
+        assert final_run["policy"]["drawdown_latch_pct"] == 0.1
+        assert len(final_run["policy"]["policy_hash"]) == 64
         assert final_run["mode"]["model_mode"] == "mock"
         assert len(final_run["arguments"]) == 3
         assert len(final_run["manifest"]["challenges"]) == 3
@@ -87,6 +97,10 @@ def test_T_NFR07_04_api_full_mock_run_evidence_and_export(tmp_path: Path) -> Non
         assert ev_list.status_code == 200
         decisions = ev_list.json()["decisions"]
         assert len(decisions) > 0
+        run_claims = ev_list.json()["run_claims"]
+        if run_claims:
+            assert "proposition" in run_claims[0]
+            assert "entity_id" in run_claims[0]
         ev_id = decisions[0]["evidence_id"]
 
         ev_detail = client.get(f"/api/v1/runs/{run_id}/evidence/{ev_id}")

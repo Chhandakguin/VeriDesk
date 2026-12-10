@@ -9,14 +9,17 @@
 
 import {
   PROGRESS_STEPS,
+  derivePositionWeight,
   extractBackendDurationSeconds,
   extractChallengeRecords,
   extractPrimaryForecast,
   formatEvidenceStatusLabel,
+  formatPolicyPercentage,
   formatReasonCode,
   formatRiskStateLabel,
   formatRunStatusLabel,
   formatStageLabel,
+  formatSubmittedScenario,
   isParentShockEligible,
   isRiskVetoed,
   isRunActive,
@@ -327,7 +330,7 @@ export function renderOverviewSnapshot(state) {
 
   const forecast = extractPrimaryForecast(run);
   const portfolio = run.portfolio;
-  const companyId = Array.isArray(run.company_ids) ? run.company_ids[0] : run.company_id || state.selectedCompanyId;
+  const companyId = Array.isArray(run.company_ids) && run.company_ids.length > 0 ? run.company_ids[0] : run.company_id || null;
 
   setText('overview-subject', extractCompanyLabel(state.companies, companyId));
   setText('overview-asof', run.as_of ? `Data as of ${run.as_of}` : 'Completed research report');
@@ -462,7 +465,24 @@ export function renderReportTab(state) {
 
   if (brief && typeof brief === 'object') {
     setBadge('brief-status-tag', 'Verified brief', 'ok');
-    setText('brief-known', brief.what_is_known || brief.summary || brief.known, '—');
+    const factsText = brief.verified_facts || brief.facts || null;
+    const interpText = brief.interpretation || brief.thesis_interpretation || brief.cro_interpretation || null;
+    let knownDisplay = '—';
+    if (factsText && interpText) {
+      knownDisplay = `Verified facts: ${factsText} | CRO interpretation: ${interpText}`;
+    } else if (factsText) {
+      knownDisplay = `Verified facts: ${factsText}`;
+    } else if (interpText) {
+      knownDisplay = `CRO interpretation: ${interpText}`;
+    } else {
+      const rawKnown = brief.what_is_known || brief.summary || brief.known;
+      if (rawKnown && run.thesis) {
+        knownDisplay = `CRO interpretation & verified summary: ${rawKnown}`;
+      } else {
+        knownDisplay = rawKnown || '—';
+      }
+    }
+    setText('brief-known', knownDisplay, '—');
     setText('brief-opposing', brief.strongest_opposing_view || brief.opposing_view, '—');
     setText('brief-uncertain', brief.what_remains_uncertain || brief.uncertainty, '—');
     setText('brief-invalidate', brief.invalidation_conditions || brief.what_could_invalidate, '—');
@@ -524,21 +544,28 @@ export function renderReportTab(state) {
   } else {
     const pNum = Number(forecast.p);
     const pct = Number.isFinite(pNum) ? Math.max(0, Math.min(100, pNum * 100)) : 0;
-    const aboveHeuristic = pNum > 0.55;
+    const rawMinP = run.policy?.eligibility_min_p ?? run.policy?.min_eligibility_probability;
+    const threshold = rawMinP != null ? Number(rawMinP) : null;
+    const thresholdLabel = threshold !== null && Number.isFinite(threshold) ? formatPolicyPercentage(threshold) : null;
     setBadge('forecast-state-badge', 'Committed', 'ok');
     setText('forecast-prob', Number.isFinite(pNum) ? `${pct.toFixed(1)}%` : '—');
-    setText(
-      'forecast-eligibility-note',
-      aboveHeuristic
-        ? 'Above 55% policy heuristic (evaluated independently by risk engine)'
-        : 'Committed at or below 55% heuristic (ineligible for paper allocation, not abstained)',
-    );
+    if (threshold !== null && Number.isFinite(threshold) && thresholdLabel) {
+      const aboveHeuristic = pNum > threshold;
+      setText(
+        'forecast-eligibility-note',
+        aboveHeuristic
+          ? `Above ${thresholdLabel} policy heuristic (evaluated independently by risk engine)`
+          : `Committed at or below ${thresholdLabel} policy heuristic (ineligible for paper allocation, not abstained)`,
+      );
+    } else {
+      setText('forecast-eligibility-note', 'Committed (eligibility evaluated independently by risk engine)');
+    }
     if (barFill) barFill.style.width = `${pct}%`;
     if (abstainBox) abstainBox.hidden = true;
   }
 }
 
-function renderClaimChips(containerId, claimIds, evidenceList, onClaimClick) {
+function renderClaimChips(containerId, claimIds, evidenceList, onClaimClick, runClaims = []) {
   const container = el(containerId);
   if (!container) return;
   clearChildren(container);
@@ -551,9 +578,10 @@ function renderClaimChips(containerId, claimIds, evidenceList, onClaimClick) {
     return;
   }
 
+  const allRecords = [...(evidenceList || []), ...(runClaims || [])];
   for (const cid of claimIds) {
     const cidStr = String(cid);
-    const match = (evidenceList || []).find(
+    const match = allRecords.find(
       (item) => item.claim_id === cidStr || item.id === cidStr || item.evidence_id === cidStr,
     );
     const btn = document.createElement('button');
@@ -610,7 +638,7 @@ export function renderCommitteeTab(state, onClaimClick) {
     setText(`findings-${key}`, payload.inference || payload.summary || '—');
     const unc = Array.isArray(payload.uncertainty) ? payload.uncertainty.join(' · ') : payload.uncertainty;
     setText(`uncertainty-${key}`, unc || '—');
-    renderClaimChips(`claims-${key}`, payload.supporting_claim_ids || [], state.evidenceList, onClaimClick);
+    renderClaimChips(`claims-${key}`, payload.supporting_claim_ids || [], state.evidenceList, onClaimClick, state.runClaims);
   }
 
   // Ring cross-examination: match by challenger role OR target_argument_id's target role
@@ -665,11 +693,15 @@ export function renderCommitteeTab(state, onClaimClick) {
     setText('cro-thesis', 'No research assessment returned.');
     setText('cro-resolutions', '—');
     setText('cro-disagreement', '—');
-    renderClaimChips('cro-refs', [], state.evidenceList, onClaimClick);
+    renderClaimChips('cro-refs', [], state.evidenceList, onClaimClick, state.runClaims);
     return;
   }
 
-  setText('cro-thesis', t.thesis_inference || t.inference || t.summary || 'Assessment committed.');
+  const rawThesisText = t.thesis_inference || t.inference || t.summary || 'Assessment committed.';
+  const formattedThesis = /^interpretation\b/i.test(String(rawThesisText).trim())
+    ? rawThesisText
+    : `Interpretation (CRO synthesis): ${rawThesisText}`;
+  setText('cro-thesis', formattedThesis);
   const resolutions = Array.isArray(t.conflict_resolutions)
     ? t.conflict_resolutions.map((r) => (typeof r === 'string' ? r : r.resolution || JSON.stringify(r))).join(' · ')
     : t.conflict_resolutions;
@@ -678,7 +710,7 @@ export function renderCommitteeTab(state, onClaimClick) {
     ? t.remaining_disagreement.join(' · ')
     : t.remaining_disagreement;
   setText('cro-disagreement', disagreement || 'None recorded');
-  renderClaimChips('cro-refs', t.accepted_claim_ids || [], state.evidenceList, onClaimClick);
+  renderClaimChips('cro-refs', t.accepted_claim_ids || [], state.evidenceList, onClaimClick, state.runClaims);
 }
 
 export function renderEvidenceTab(state, onInspectEvidence) {
@@ -855,10 +887,15 @@ export function renderPortfolioTab(state) {
   const drawdownNum = portfolio.drawdown != null ? Number(portfolio.drawdown) : null;
   setText('risk-drawdown', drawdownNum !== null && Number.isFinite(drawdownNum) ? formatPercent(drawdownNum) : '—');
 
+  const policy = run.policy || {};
   const constraints = portfolio.constraints || portfolio.constraints_json || {};
-  const maxPos = constraints.max_position_pct != null ? `${constraints.max_position_pct}%` : '20%';
-  const maxSec = constraints.max_sector_pct != null ? `${constraints.max_sector_pct}%` : '35%';
-  setText('risk-limits', `${maxPos} pos / ${maxSec} sec`);
+  const maxPos = formatPolicyPercentage(
+    policy.max_position_pct ?? policy.max_position_weight ?? constraints.max_position_pct ?? constraints.max_position_weight,
+  );
+  const maxSec = formatPolicyPercentage(
+    policy.max_sector_pct ?? policy.max_sector_weight ?? constraints.max_sector_pct ?? constraints.max_sector_weight,
+  );
+  setText('risk-limits', maxPos && maxSec ? `${maxPos} pos / ${maxSec} sec` : maxPos || maxSec || '—');
   setText('risk-fees', formatPaise(portfolio.fees_paise));
 
   const stressObj = portfolio.stress && !Array.isArray(portfolio.stress) ? portfolio.stress : null;
@@ -923,13 +960,15 @@ export function renderPortfolioTab(state) {
         tdComp.textContent = pos.company_id || pos.ticker || pos.symbol || '—';
         const tdShares = document.createElement('td');
         tdShares.className = 'num';
-        tdShares.textContent = pos.shares != null ? String(pos.shares) : '—';
+        const qty = pos.quantity ?? pos.shares;
+        tdShares.textContent = qty != null ? String(qty) : '—';
         const tdVal = document.createElement('td');
         tdVal.className = 'num';
         tdVal.textContent = pos.market_value_paise != null ? formatPaise(pos.market_value_paise) : formatPaise(pos.notional_paise);
         const tdWeight = document.createElement('td');
         tdWeight.className = 'num';
-        tdWeight.textContent = pos.weight != null ? formatPercent(Number(pos.weight)) : '—';
+        const derivedWeight = derivePositionWeight(pos, nav);
+        tdWeight.textContent = derivedWeight !== null ? formatPercent(derivedWeight) : '—';
         tr.append(tdComp, tdShares, tdVal, tdWeight);
         posTbody.appendChild(tr);
       }
@@ -959,7 +998,11 @@ export function renderPortfolioTab(state) {
         tdNav.textContent = s.post_shock_nav_paise != null ? formatPaise(s.post_shock_nav_paise) : '—';
         const tdCheck = document.createElement('td');
         const isBreached = Boolean(s.breached ?? s.breach);
-        tdCheck.textContent = isBreached ? 'Exceeds 8% budget' : 'Within 8% budget';
+        const stressBudgetPct = formatPolicyPercentage(
+          policy.stress_max_loss_pct ?? policy.stress_budget_max_loss ?? stressObj?.budget_max_loss_pct,
+        );
+        const budgetLabel = stressBudgetPct ? `${stressBudgetPct} budget` : 'stress budget';
+        tdCheck.textContent = isBreached ? `Exceeds ${budgetLabel}` : `Within ${budgetLabel}`;
         tr.append(tdName, tdLoss, tdNav, tdCheck);
         stressTbody.appendChild(tr);
       }
@@ -967,7 +1010,29 @@ export function renderPortfolioTab(state) {
   }
 }
 
-export function renderEvidenceDrawerContent({ loading = false, error = null, detail = null }) {
+function clearEvidenceDrawerFields() {
+  setText('drawer-source-id', '—');
+  setText('drawer-excerpt', '—');
+  setText('drawer-locator', '—');
+  setText('drawer-origin', '—');
+  setText('drawer-pub-time', '—');
+  setText('drawer-ret-time', '—');
+  setText('drawer-flags', '—');
+  setText('drawer-compliance', '—');
+  const linkCell = el('drawer-link');
+  if (linkCell) {
+    clearChildren(linkCell);
+    linkCell.textContent = '—';
+  }
+}
+
+export function renderEvidenceDrawerContent({
+  loading = false,
+  error = null,
+  detail = null,
+  calculation = null,
+  refId = null,
+} = {}) {
   const loadingEl = el('drawer-loading');
   const errEl = el('drawer-error');
   if (loadingEl) loadingEl.hidden = !loading;
@@ -976,9 +1041,34 @@ export function renderEvidenceDrawerContent({ loading = false, error = null, det
     errEl.textContent = error || '';
   }
 
+  // Always clear stale drawer fields before rendering loading, error, calculation, or new detail.
+  clearEvidenceDrawerFields();
+
+  if (calculation) {
+    setText('drawer-source-id', calculation.calc_id || refId || '—');
+    const summaryParts = ['Deterministic quantitative calculation reference (not a source passage).'];
+    if (calculation.event) summaryParts.push(`Event: ${calculation.event}`);
+    if (calculation.p != null) {
+      summaryParts.push(`Probability: ${(Number(calculation.p) * 100).toFixed(1)}%`);
+    }
+    if (calculation.k != null && calculation.n != null) {
+      summaryParts.push(`Sample: k=${calculation.k} / n=${calculation.n}`);
+    }
+    setText('drawer-excerpt', summaryParts.join(' '));
+    setText('drawer-locator', calculation.method_version || 'Deterministic quant engine');
+    setText('drawer-compliance', 'Calculation reference');
+    return;
+  }
+
   if (!detail) {
-    if (!loading && !error) {
-      setText('drawer-source-id', '—');
+    if (refId) {
+      setText('drawer-source-id', refId);
+    }
+    if (loading) {
+      setText('drawer-excerpt', 'Loading permitted passage…');
+    } else if (error) {
+      setText('drawer-excerpt', 'No verified source passage available for this reference.');
+    } else {
       setText('drawer-excerpt', 'Select an evidence item or claim reference to inspect its verified passage.');
     }
     return;
@@ -1181,7 +1271,8 @@ export function renderMarketLabPage(state) {
   setBadge('cmp-verdict-badge', formatEvidenceStatusLabel(subEv.status || subEv.classification), verdictVariant);
 
   const subReasons = [];
-  if (subEv.scenario) subReasons.push(`Hypothetical scenario: ${subEv.scenario}`);
+  const formattedScenario = formatSubmittedScenario(subEv.scenario);
+  if (formattedScenario) subReasons.push(`Hypothetical scenario: ${formattedScenario}`);
   if (Array.isArray(subEv.reasons)) subReasons.push(...subEv.reasons);
   renderReadableReasons(
     'cmp-evidence-detail',

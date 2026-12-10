@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from backend.app.quant import (
+    CALCULATION_METHOD_VERSION,
     PriceGapError,
     QuantError,
     align_price_series,
@@ -23,7 +24,9 @@ from backend.app.quant import (
     compute_return_summary,
     compute_simple_return,
     compute_yoy_growth,
+    select_and_compute_ratios,
 )
+from backend.app.schemas.evidence import ClaimRecord
 from backend.app.sources.import_csv import (
     ImportedPriceBar,
     TradingCalendarDay,
@@ -219,3 +222,212 @@ def test_T_FR05_04_reject_non_finite_incompatible_basis_gaps_and_future_leakage(
     cutoff = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
     with pytest.raises(QuantError, match="Future data leakage"):
         align_price_series(future_bars, cal, company_id="TEST_CO", as_of=cutoff)
+
+
+def _make_filing_claim(
+    *,
+    claim_id: str,
+    entity_id: str = "FICT_IND_01",
+    proposition: str,
+    value: str,
+    unit: str,
+    period: str | None = "FY2026-Q2",
+    basis: str | None = "consolidated",
+) -> ClaimRecord:
+    return ClaimRecord(
+        claim_id=claim_id,
+        entity_id=entity_id,
+        claim_type="filing_fact",
+        proposition=proposition,
+        value=Decimal(value),
+        unit=unit,
+        period=period,
+        basis=basis,
+        support_status="verified",
+    )
+
+
+def test_F1_rejects_ebitda_margin_percentage_as_ebitda_amount() -> None:
+    rev = _make_filing_claim(
+        claim_id="cl_rev",
+        proposition="FICT_IND_01 consolidated revenue from operations for FY2026-Q2 was 1420.50 INR crore",
+        value="1420.50",
+        unit="INR_CRORE",
+    )
+    ebitda_margin = _make_filing_claim(
+        claim_id="cl_ebitda_margin",
+        proposition="FICT_IND_01 consolidated EBITDA margin for FY2026-Q2 was 19.40 percent",
+        value="19.40",
+        unit="PERCENT",
+    )
+    sel = select_and_compute_ratios(
+        admitted_claims=[rev, ebitda_margin],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert sel.calculation_claims == []
+    assert sel.reported_ratios == {"ebitda_margin": "cl_ebitda_margin"}
+    assert "ebitda_margin" in sel.withheld_calculations
+
+    # Valid monetary EBITDA amount with matching period/basis/currency computes accurately
+    ebitda_amt = _make_filing_claim(
+        claim_id="cl_ebitda_amt",
+        proposition="FICT_IND_01 consolidated EBITDA for FY2026-Q2 was 275.54 INR crore",
+        value="275.54",
+        unit="INR_CRORE",
+    )
+    sel_valid = select_and_compute_ratios(
+        admitted_claims=[rev, ebitda_amt],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert len(sel_valid.calculation_claims) == 1
+    calc = sel_valid.calculation_claims[0]
+    assert calc.formula_version == "ebitda_margin_v2"
+    assert calc.value == Decimal("19.3974")
+    assert calc.operand_ids == ["cl_ebitda_amt", "cl_rev"]
+
+
+def test_F1_rejects_debt_to_equity_self_operand_and_incompatible_metadata() -> None:
+    de_ratio = _make_filing_claim(
+        claim_id="cl_de_ratio",
+        proposition="FICT_IND_01 consolidated debt-to-equity ratio as of FY2026-H1 was 0.28 ratio",
+        value="0.28",
+        unit="RATIO",
+        period="FY2026-H1",
+    )
+    sel = select_and_compute_ratios(
+        admitted_claims=[de_ratio],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert sel.calculation_claims == []
+    assert sel.reported_ratios == {"debt_to_equity": "cl_de_ratio"}
+    assert "debt_to_equity" in sel.withheld_calculations
+
+    # Mismatched period or basis must be withheld
+    debt_h1 = _make_filing_claim(
+        claim_id="cl_debt_h1",
+        proposition="FICT_IND_01 consolidated total debt as of FY2026-H1 was 280.00 INR crore",
+        value="280.00",
+        unit="INR_CRORE",
+        period="FY2026-H1",
+        basis="consolidated",
+    )
+    equity_q2 = _make_filing_claim(
+        claim_id="cl_eq_q2",
+        proposition="FICT_IND_01 consolidated total equity as of FY2026-Q2 was 1000.00 INR crore",
+        value="1000.00",
+        unit="INR_CRORE",
+        period="FY2026-Q2",
+        basis="consolidated",
+    )
+    equity_h1_standalone = _make_filing_claim(
+        claim_id="cl_eq_h1_sa",
+        proposition="FICT_IND_01 standalone total equity as of FY2026-H1 was 1000.00 INR crore",
+        value="1000.00",
+        unit="INR_CRORE",
+        period="FY2026-H1",
+        basis="standalone",
+    )
+    sel_mismatch = select_and_compute_ratios(
+        admitted_claims=[debt_h1, equity_q2, equity_h1_standalone],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert sel_mismatch.calculation_claims == []
+
+    # Compatible debt + equity computes 0.2800 with distinct operand_ids
+    equity_h1_cons = _make_filing_claim(
+        claim_id="cl_eq_h1_cons",
+        proposition="FICT_IND_01 consolidated total equity as of FY2026-H1 was 1000.00 INR crore",
+        value="1000.00",
+        unit="INR_CRORE",
+        period="FY2026-H1",
+        basis="consolidated",
+    )
+    sel_match = select_and_compute_ratios(
+        admitted_claims=[debt_h1, equity_h1_cons],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert len(sel_match.calculation_claims) == 1
+    calc = sel_match.calculation_claims[0]
+    assert calc.formula_version == "debt_to_equity_v2"
+    assert calc.value == Decimal("0.2800")
+    assert len(set(calc.operand_ids)) == 2
+
+
+def test_F1_rejects_pat_as_eps_and_computes_pe_only_with_eps_or_shares() -> None:
+    pat = _make_filing_claim(
+        claim_id="cl_pat",
+        proposition="FICT_IND_01 consolidated profit after tax for FY2026-Q2 was 150.00 INR crore",
+        value="150.00",
+        unit="INR_CRORE",
+    )
+    sel_pat_only = select_and_compute_ratios(
+        admitted_claims=[pat],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert sel_pat_only.calculation_claims == []
+    assert "pe_ratio" in sel_pat_only.withheld_calculations
+
+    # Explicit EPS claim enables P/E
+    eps = _make_filing_claim(
+        claim_id="cl_eps",
+        proposition="FICT_IND_01 consolidated diluted EPS for FY2026-Q2 was 48.00 INR per share",
+        value="48.00",
+        unit="INR_PER_SHARE",
+    )
+    sel_eps = select_and_compute_ratios(
+        admitted_claims=[pat, eps],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert len(sel_eps.calculation_claims) == 1
+    assert sel_eps.calculation_claims[0].formula_version == "pe_eps_v2"
+    assert sel_eps.calculation_claims[0].value == Decimal("25.0000")
+    assert sel_eps.calculation_claims[0].operand_ids == ["cl_eps"]
+
+    # PAT + share count derives EPS and computes P/E
+    shares = _make_filing_claim(
+        claim_id="cl_shares",
+        proposition="FICT_IND_01 consolidated weighted average shares for FY2026-Q2 was 3.125 crore shares",
+        value="3.125",
+        unit="CRORE_SHARES",
+    )
+    sel_shares = select_and_compute_ratios(
+        admitted_claims=[pat, shares],
+        company_id="FICT_IND_01",
+        latest_close_inr=Decimal("1200"),
+    )
+    assert len(sel_shares.calculation_claims) == 1
+    assert sel_shares.calculation_claims[0].formula_version == "pe_from_pat_shares_v2"
+    assert sel_shares.calculation_claims[0].value == Decimal("25.0000")
+    assert sel_shares.calculation_claims[0].operand_ids == ["cl_pat", "cl_shares"]
+
+
+def test_F1_existing_fixtures_do_not_produce_erroneous_ratios() -> None:
+    bundle = load_fixture_bundle(FIXTURES_DIR)
+    assert CALCULATION_METHOD_VERSION == "ratios_v2"
+
+    for company in bundle.companies.companies:
+        claims = [
+            c.model_copy(update={"support_status": "verified"})
+            for c in bundle.claims
+            if c.entity_id == company.company_id
+        ]
+        sel = select_and_compute_ratios(
+            admitted_claims=claims,
+            company_id=company.company_id,
+            latest_close_inr=Decimal("1000"),
+        )
+        assert sel.calculation_claims == []
+        if company.company_id == "FICT_IND_01":
+            assert sel.reported_ratios == {
+                "ebitda_margin": "cl_fict_ind01_ebitda_q2",
+                "debt_to_equity": "cl_fict_ind01_de_h1",
+            }
+        elif company.company_id == "FICT_IND_02":
+            assert sel.reported_ratios == {"debt_to_equity": "cl_fict_ind02_de_h1"}

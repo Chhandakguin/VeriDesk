@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from backend.app.agents.adapter import MockModelAdapter
+from backend.app.agents.adapter import ModelAdapterError, ModelCallResult, MockModelAdapter
 from backend.app.config import Settings
 from backend.app.orchestration.budget import (
     ApplicationBudgetGate,
@@ -150,14 +151,42 @@ def test_T_NFR09_05_invalid_model_output_and_retry_exhaustion_yields_partial(tmp
     """Invalid model output exhausting the 1-retry cap marks run partial and withholds allocation."""
 
     class BadAdapter(MockModelAdapter):
-        def generate_structured(self, *, role, phase, prompt, schema_cls, tracker=None, is_retry=False):  # noqa: ANN001, ANN201
+        def __init__(self) -> None:
+            super().__init__()
+            self.call_log: list[tuple[str | None, str | None]] = []
+
+        def generate_structured(
+            self,
+            prompt: str,
+            schema_cls: type[Any],
+            *,
+            system_instruction: str | None = None,
+            context: dict[str, Any] | None = None,
+        ) -> ModelCallResult[Any]:
+            role_input = (context or {}).get("role_input")
+            role = getattr(role_input, "role", None)
+            phase = (
+                "initial"
+                if schema_cls.__name__ == "AgentArgument"
+                else "challenge"
+                if schema_cls.__name__ == "Challenge"
+                else "adjudication"
+            )
+            self.call_log.append((role, phase))
             if role == "market" and phase == "initial":
-                from backend.app.agents.adapter import ModelAdapterError
-                raise ModelAdapterError("validation_failure", None, "Malformed JSON from model", retryable=True)
+                raise ModelAdapterError(
+                    category="validation_failure",
+                    message="Malformed JSON from model",
+                    retryable=True,
+                )
             return super().generate_structured(
-                role=role, phase=phase, prompt=prompt, schema_cls=schema_cls, tracker=tracker, is_retry=is_retry
+                prompt,
+                schema_cls,
+                system_instruction=system_instruction,
+                context=context,
             )
 
+    bad_adapter = BadAdapter()
     repo, session_id, as_of = _setup_repo_and_run(tmp_path, run_id="run_bad_model")
     settings = Settings(_env_file=None, data_mode="fixture", model_mode="mock")
     result = execute_research_run(
@@ -170,13 +199,31 @@ def test_T_NFR09_05_invalid_model_output_and_retry_exhaustion_yields_partial(tmp
         model_mode="mock",
         settings=settings,
         fixtures_dir=_FIXTURES_DIR,
-        adapter_override=BadAdapter(),
+        adapter_override=bad_adapter,
     )
-    assert result["status"] in ("partial", "failed")
+    assert result["status"] == "partial"
+    assert result["outcome"] == "partial"
+    assert len(bad_adapter.call_log) == 4
+    assert bad_adapter.call_log == [
+        ("fundamental", "initial"),
+        ("market", "initial"),
+        ("market", "initial"),
+        ("quantitative", "initial"),
+    ]
+    assert result["manifest"]["committee_calls"] == 4
+    assert result["manifest"]["committee_retries_used"] == 1
+    assert result["usage"]["calls_dispatched"] == 4
+    assert result["usage"]["retries_used"] == 1
+    committee_errors = result["manifest"]["committee_errors"]
+    assert len(committee_errors) == 2
+    assert all(err["category"] == "validation_failure" for err in committee_errors)
+
     bundle = repo.get_run_bundle("run_bad_model", session_id=session_id)
-    if bundle["portfolio"] is not None:
-        assert bundle["portfolio"].positions == []
-        assert bundle["portfolio"].risk_state == "vetoed"
+    assert bundle["run"].error is not None
+    assert bundle["run"].error.code == "validation_failure"
+    assert bundle["portfolio"] is not None
+    assert bundle["portfolio"].positions == []
+    assert bundle["portfolio"].risk_state == "vetoed"
 
 
 def test_T_E01_04_db_failure_before_commit_marks_failed_with_no_partial_commit(tmp_path: Path) -> None:

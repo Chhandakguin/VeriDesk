@@ -202,3 +202,52 @@ def test_brief_distinguishes_abstained_ineligible_vetoed_partial_failed() -> Non
     })
     assert failed["outcome_classification"] == "failed"
     assert "Simulated failure" in failed["what_is_known"]
+
+
+def test_brief_separates_verified_facts_and_labels_interpretations() -> None:
+    bundle = {
+        "run": _make_run("completed"),
+        "manifest": {
+            "evidence_decisions": [{"evidence_id": "ev_1", "status": "verified"}],
+            "quant_summary": {
+                "aligned_sessions": 260,
+                "latest_session": "2026-12-04",
+                "total_return": "0.1250",
+            },
+        },
+        "run_claims": [
+            {
+                "claim_id": "cl_rev",
+                "reason": "admitted_verified_fact",
+                "proposition": "Consolidated revenue in FY2026-Q2 was 1420.50 INR crore.",
+            }
+        ],
+        "arguments": [
+            AgentArgument(
+                argument_id="arg_opp",
+                role="market",
+                phase="challenge",
+                stance="oppose",
+                supporting_claim_ids=["cl_rev"],
+                inference="Sector multiple already prices in growth.",
+                status="valid",
+            )
+        ],
+        "thesis": JudgeThesis(
+            run_id="run_edu_1",
+            conflict_resolutions=["Weighed filings over sentiment"],
+            addressed_challenge_ids=["arg_opp"],
+            remaining_disagreement=["Valuation sensitivity"],
+            thesis_inference="Admitted filings support moderate positive thesis.",
+            accepted_claim_ids=["cl_rev"],
+            selected_forecast_id="fc_1",
+            status="valid",
+        ),
+        "forecasts": [_make_forecast("committed", "0.6429")],
+        "portfolio": _make_portfolio("normal"),
+    }
+    brief = render_investor_brief(bundle)
+    assert "Verified facts: Consolidated revenue in FY2026-Q2 was 1420.50 INR crore." in brief["what_is_known"]
+    assert "Validated calculations:" in brief["what_is_known"]
+    assert "CRO interpretation: Admitted filings support moderate positive thesis." in brief["what_is_known"]
+    assert "Analyst interpretation (market/challenge): Sector multiple already prices in growth." in brief["strongest_opposing_view"]

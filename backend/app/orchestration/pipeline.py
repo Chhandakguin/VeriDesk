@@ -15,12 +15,9 @@ from backend.app.orchestration.committee import CommitteeRequest, CommitteeResul
 from backend.app.orchestration.shocks import compare_bundles, numerical_inputs, risk_input_hash
 from backend.app.policy import InstitutionalPolicy
 from backend.app.quant.forecast import build_deterministic_forecast
-from backend.app.quant.ratios import (
-    build_calculation_claim,
-    compute_debt_to_equity,
-    compute_ebitda_margin,
-    compute_price_to_earnings,
-    compute_return_on_equity,
+from backend.app.quant.operands import (
+    CALCULATION_METHOD_VERSION,
+    select_and_compute_ratios,
 )
 from backend.app.quant.returns import align_price_series, compute_return_summary
 from backend.app.records.db import connect, transaction
@@ -148,79 +145,18 @@ def _compute_quant_artifacts(
         rationale_ids=[c.claim_id for c in admitted_claims[:4]],
     )
 
-    calc_claims: list[ClaimRecord] = []
-    by_prop = {c.proposition.lower(): c for c in admitted_claims if c.value is not None}
-    rev = next((c for k, c in by_prop.items() if "revenue" in k), None)
-    ebitda = next((c for k, c in by_prop.items() if "ebitda" in k), None)
-    pat = next((c for k, c in by_prop.items() if "profit" in k or "pat" in k), None)
-    debt = next((c for k, c in by_prop.items() if "debt" in k), None)
-    equity = next((c for k, c in by_prop.items() if "equity" in k or "net worth" in k), None)
-
-    if rev and ebitda and rev.value and ebitda.value is not None:
-        val = compute_ebitda_margin(ebitda.value, rev.value)
-        calc_claims.append(
-            build_calculation_claim(
-                claim_id=_new_id("calc"),
-                entity_id=company_id,
-                proposition=f"Computed EBITDA margin for {company_id}",
-                value=val,
-                unit="ratio",
-                period=rev.period,
-                basis=rev.basis,
-                formula_version="ebitda_margin_v1",
-                operand_ids=[ebitda.claim_id, rev.claim_id],
-            )
-        )
-    if debt and equity and debt.value is not None and equity.value:
-        val = compute_debt_to_equity(debt.value, equity.value)
-        calc_claims.append(
-            build_calculation_claim(
-                claim_id=_new_id("calc"),
-                entity_id=company_id,
-                proposition=f"Computed debt-to-equity ratio for {company_id}",
-                value=val,
-                unit="ratio",
-                period=debt.period,
-                basis=debt.basis,
-                formula_version="debt_to_equity_v1",
-                operand_ids=[debt.claim_id, equity.claim_id],
-            )
-        )
-    if pat and equity and pat.value is not None and equity.value:
-        val = compute_return_on_equity(pat.value, equity.value)
-        calc_claims.append(
-            build_calculation_claim(
-                claim_id=_new_id("calc"),
-                entity_id=company_id,
-                proposition=f"Computed return on equity for {company_id}",
-                value=val,
-                unit="ratio",
-                period=pat.period,
-                basis=pat.basis,
-                formula_version="roe_v1",
-                operand_ids=[pat.claim_id, equity.claim_id],
-            )
-        )
-
-    # Always include deterministic 20-session return summary calculation claim if price history exists
     latest_close_inr = latest_close_paise / Decimal("100")
-    if pat and pat.value and pat.value > 0:
-        pe_val = compute_price_to_earnings(latest_close_inr, pat.value)
-        calc_claims.append(
-            build_calculation_claim(
-                claim_id=_new_id("calc"),
-                entity_id=company_id,
-                proposition=f"Computed price-to-earnings proxy at reference close for {company_id}",
-                value=pe_val,
-                unit="multiple",
-                period=pat.period,
-                basis="split_adjusted_price",
-                formula_version="pe_proxy_v1",
-                operand_ids=[pat.claim_id],
-            )
-        )
+    ratio_selection = select_and_compute_ratios(
+        admitted_claims=admitted_claims,
+        company_id=company_id,
+        latest_close_inr=latest_close_inr,
+        price_currency="INR",
+        id_factory=lambda: _new_id("calc"),
+    )
+    calc_claims = ratio_selection.calculation_claims
 
     quant_summary = {
+        "calculation_method_version": CALCULATION_METHOD_VERSION,
         "aligned_sessions": len(aligned.dates),
         "latest_session": aligned.dates[-1].isoformat(),
         "latest_close_paise": int(latest_close_paise),
@@ -232,6 +168,8 @@ def _compute_quant_artifacts(
         "forecast_p": str(forecast.p) if forecast.p is not None else None,
         "forecast_k": forecast.k,
         "forecast_n": forecast.n,
+        "reported_ratios": ratio_selection.reported_ratios,
+        "withheld_calculations": ratio_selection.withheld_calculations,
     }
     return calc_claims, forecast, latest_close_paise, quant_summary
 

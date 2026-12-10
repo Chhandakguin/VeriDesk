@@ -13,6 +13,7 @@ import {
   getCompanies,
   getReadiness,
   getRun,
+  isAbortError,
   shockAdapter,
 } from './api.js';
 import {
@@ -36,8 +37,38 @@ let pendingShockSignature = null;
 let authDialog = null;
 let sessionEpoch = 0;
 
+const controllers = new Map();
+const opIds = {
+  readiness: 0,
+  companies: 0,
+  restore: 0,
+  submit: 0,
+  poll: 0,
+  comparison: 0,
+};
+
+function nextSignal(key) {
+  const prev = controllers.get(key);
+  if (prev) prev.abort();
+  if (typeof AbortController === 'undefined') return undefined;
+  const ctrl = new AbortController();
+  controllers.set(key, ctrl);
+  return ctrl.signal;
+}
+
+function abortAllControllers() {
+  for (const ctrl of controllers.values()) {
+    ctrl.abort();
+  }
+  controllers.clear();
+}
+
 function resetSessionState() {
   sessionEpoch += 1;
+  abortAllControllers();
+  for (const k of Object.keys(opIds)) {
+    opIds[k] += 1;
+  }
   clearTimeout(shockPollTimer);
   shockPollTimer = null;
   isSubmittingShock = false;
@@ -72,29 +103,41 @@ function syncUi() {
 }
 
 async function bootstrap() {
+  const epoch = sessionEpoch;
+  const readinessOpId = ++opIds.readiness;
+  const readinessSignal = nextSignal('readiness');
+
   try {
-    const readiness = await getReadiness();
+    const readiness = await getReadiness(readinessSignal);
+    if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness) return;
     state.readiness = readiness;
     state.readinessOk = true;
     state.sessionMode = readiness.data_mode || 'fixture';
     authDialog?.setDefaultMode(state.sessionMode);
   } catch (err) {
+    if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness || isAbortError(err)) return;
     if (err instanceof ApiError && err.status === 503) {
       state.readiness = err.payload;
       state.readinessOk = false;
     }
   }
 
+  const companiesOpId = ++opIds.companies;
+  const companiesSignal = nextSignal('companies');
   try {
-    const res = await getCompanies();
+    const res = await getCompanies(companiesSignal);
+    if (epoch !== sessionEpoch || companiesOpId !== opIds.companies) return;
     state.sessionAuthenticated = true;
     state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
   } catch (err) {
+    if (epoch !== sessionEpoch || companiesOpId !== opIds.companies || isAbortError(err)) return;
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       state.sessionAuthenticated = false;
       state.companies = [];
     }
   }
+
+  if (epoch !== sessionEpoch) return;
 
   const parentId = getQueryParam('parent_id');
   const childId = getQueryParam('child_id');
@@ -102,20 +145,27 @@ async function bootstrap() {
   state.shockChildRunId = childId;
 
   if (state.sessionAuthenticated && parentId) {
-    await loadParentAndChild(parentId, childId);
+    await loadParentAndChild(parentId, childId, epoch);
+    if (epoch !== sessionEpoch) return;
   }
 
   syncUi();
 }
 
-async function loadParentAndChild(parentId, childId) {
+async function loadParentAndChild(parentId, childId, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.restore;
+  const parentSignal = nextSignal('restore');
   try {
-    const parent = await getRun(parentId);
+    const parent = await getRun(parentId, parentSignal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.restore || state.shockParentRunId !== parentId) return;
     state.shockParentRun = parent;
     state.activeRunId = parent.run_id || parentId;
     state.activeRun = parent;
     state.banner = null;
   } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.restore || state.shockParentRunId !== parentId || isAbortError(err)) {
+      return;
+    }
     state.shockParentRun = null;
     if (err instanceof ApiError && err.status !== 404) {
       state.banner = {
@@ -130,8 +180,17 @@ async function loadParentAndChild(parentId, childId) {
   }
 
   if (childId && isParentShockEligible(state.shockParentRun)) {
+    const childSignal = nextSignal('restore');
     try {
-      const child = await getRun(childId);
+      const child = await getRun(childId, childSignal);
+      if (
+        expectedEpoch !== sessionEpoch ||
+        opId !== opIds.restore ||
+        state.shockParentRunId !== parentId ||
+        state.shockChildRunId !== childId
+      ) {
+        return;
+      }
       if (child.parent_id !== parentId) {
         state.shockChildRunId = null;
         state.shockChildRun = null;
@@ -143,29 +202,63 @@ async function loadParentAndChild(parentId, childId) {
       state.shockChildRun = child;
       const status = String(child.status || '').toLowerCase();
       if (TERMINAL_RUN_STATUSES.has(status)) {
-        await fetchComparison(childId);
+        await fetchComparison(childId, expectedEpoch);
       } else {
         state.shockComparisonState = 'pending';
-        pollShockChildRun(childId, 0);
+        pollShockChildRun(childId, 0, expectedEpoch);
       }
-    } catch {
+    } catch (err) {
+      if (
+        expectedEpoch !== sessionEpoch ||
+        opId !== opIds.restore ||
+        state.shockParentRunId !== parentId ||
+        state.shockChildRunId !== childId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       state.shockChildRun = null;
       state.shockComparisonState = 'unavailable';
     }
   }
 }
 
-async function fetchComparison(childRunId) {
-  const cmpResult = await shockAdapter.getComparison(childRunId);
-  if (state.shockChildRunId !== childRunId) return;
-  if (cmpResult.available && cmpResult.data) {
-    state.shockComparisonState = 'completed';
-    state.shockComparison = cmpResult.data;
-    state.shockComparisonReason = null;
-  } else {
+async function fetchComparison(childRunId, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.comparison;
+  const parentRunId = state.shockParentRunId;
+  const signal = nextSignal('comparison');
+  try {
+    const cmpResult = await shockAdapter.getComparison(childRunId, signal);
+    if (
+      expectedEpoch !== sessionEpoch ||
+      opId !== opIds.comparison ||
+      state.shockParentRunId !== parentRunId ||
+      state.shockChildRunId !== childRunId
+    ) {
+      return;
+    }
+    if (cmpResult.available && cmpResult.data) {
+      state.shockComparisonState = 'completed';
+      state.shockComparison = cmpResult.data;
+      state.shockComparisonReason = null;
+    } else {
+      state.shockComparisonState = 'unavailable';
+      state.shockComparison = null;
+      state.shockComparisonReason = cmpResult.reason || 'Comparison is currently unavailable.';
+    }
+  } catch (err) {
+    if (
+      expectedEpoch !== sessionEpoch ||
+      opId !== opIds.comparison ||
+      state.shockParentRunId !== parentRunId ||
+      state.shockChildRunId !== childRunId ||
+      isAbortError(err)
+    ) {
+      return;
+    }
     state.shockComparisonState = 'unavailable';
     state.shockComparison = null;
-    state.shockComparisonReason = cmpResult.reason || 'Comparison is currently unavailable.';
+    state.shockComparisonReason = err?.message || 'Comparison could not be retrieved.';
   }
 }
 
@@ -188,12 +281,22 @@ async function handleShockSubmit(event) {
     return;
   }
 
+  const epoch = sessionEpoch;
+  const opId = ++opIds.submit;
+  const parentRunId = state.shockParentRunId;
+  const signal = nextSignal('submit');
+  controllers.get('poll')?.abort();
+  controllers.get('comparison')?.abort();
+  opIds.poll += 1;
+  opIds.comparison += 1;
+
   isSubmittingShock = true;
   if (errEl) {
     errEl.hidden = true;
     errEl.textContent = '';
   }
   clearTimeout(shockPollTimer);
+  shockPollTimer = null;
   state.banner = null;
   state.shockComparisonState = 'pending';
   state.shockComparison = null;
@@ -201,26 +304,37 @@ async function handleShockSubmit(event) {
 
   try {
     const hintVal = hint ? hint.value : null;
-    const sig = `${state.shockParentRunId}:${text}:${hintVal || ''}`;
+    const sig = `${parentRunId}:${text}:${hintVal || ''}`;
     if (!pendingShockIdempotencyKey || pendingShockSignature !== sig) {
       pendingShockIdempotencyKey = createIdempotencyKey('shock');
       pendingShockSignature = sig;
     }
 
     const res = await shockAdapter.submitShock(
-      state.shockParentRunId,
+      parentRunId,
       { text, sourceHint: hintVal, mode: 'controlled' },
       pendingShockIdempotencyKey,
+      signal,
     );
+    if (epoch !== sessionEpoch || opId !== opIds.submit || state.shockParentRunId !== parentRunId) return;
+
     pendingShockIdempotencyKey = null;
     pendingShockSignature = null;
 
     state.shockChildRunId = res.run_id;
     state.shockChildRun = { run_id: res.run_id, status: res.status || 'queued', stage: 'queued' };
-    setQueryParams({ parent_id: state.shockParentRunId, child_id: res.run_id });
+    setQueryParams({ parent_id: parentRunId, child_id: res.run_id });
     syncUi();
-    pollShockChildRun(res.run_id, 0);
+    pollShockChildRun(res.run_id, 0, epoch);
   } catch (err) {
+    if (
+      epoch !== sessionEpoch ||
+      opId !== opIds.submit ||
+      state.shockParentRunId !== parentRunId ||
+      isAbortError(err)
+    ) {
+      return;
+    }
     state.shockComparisonState = 'unavailable';
     state.shockComparisonReason = err?.message || 'Event submission could not complete.';
     if (errEl) {
@@ -229,13 +343,24 @@ async function handleShockSubmit(event) {
     }
     syncUi();
   } finally {
-    isSubmittingShock = false;
+    if (epoch === sessionEpoch && opId === opIds.submit) {
+      isSubmittingShock = false;
+    }
   }
 }
 
-function pollShockChildRun(childRunId, attempt) {
+function pollShockChildRun(childRunId, attempt, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.poll;
+  const parentRunId = state.shockParentRunId;
   const delayMs = attempt < 20 ? 1500 : 3000;
   if (attempt > 90) {
+    if (
+      expectedEpoch !== sessionEpoch ||
+      state.shockParentRunId !== parentRunId ||
+      state.shockChildRunId !== childRunId
+    ) {
+      return;
+    }
     state.shockComparisonState = 'unavailable';
     state.shockComparisonReason = 'Event replay polling timed out. Refresh to check again.';
     syncUi();
@@ -243,22 +368,54 @@ function pollShockChildRun(childRunId, attempt) {
   }
 
   shockPollTimer = setTimeout(async () => {
+    if (
+      expectedEpoch !== sessionEpoch ||
+      opId !== opIds.poll ||
+      state.shockParentRunId !== parentRunId ||
+      state.shockChildRunId !== childRunId
+    ) {
+      return;
+    }
+    const signal = nextSignal('poll');
     try {
-      const child = await getRun(childRunId);
-      if (state.shockChildRunId !== childRunId) return;
+      const child = await getRun(childRunId, signal);
+      if (
+        expectedEpoch !== sessionEpoch ||
+        opId !== opIds.poll ||
+        state.shockParentRunId !== parentRunId ||
+        state.shockChildRunId !== childRunId
+      ) {
+        return;
+      }
       state.shockChildRun = child;
       const status = String(child.status || '').toLowerCase();
 
       if (TERMINAL_RUN_STATUSES.has(status)) {
-        await fetchComparison(childRunId);
+        await fetchComparison(childRunId, expectedEpoch);
+        if (
+          expectedEpoch !== sessionEpoch ||
+          opId !== opIds.poll ||
+          state.shockParentRunId !== parentRunId ||
+          state.shockChildRunId !== childRunId
+        ) {
+          return;
+        }
         syncUi();
         return;
       }
 
       syncUi();
-      pollShockChildRun(childRunId, attempt + 1);
+      pollShockChildRun(childRunId, attempt + 1, expectedEpoch);
     } catch (err) {
-      if (state.shockChildRunId !== childRunId) return;
+      if (
+        expectedEpoch !== sessionEpoch ||
+        opId !== opIds.poll ||
+        state.shockParentRunId !== parentRunId ||
+        state.shockChildRunId !== childRunId ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       state.shockComparisonState = 'unavailable';
       state.shockComparisonReason = err?.message || 'Checking event replay status failed.';
       syncUi();
@@ -273,12 +430,14 @@ function bindEvents() {
       const epoch = sessionEpoch;
       state.sessionAuthenticated = true;
       state.sessionMode = mode;
+      const companiesOpId = ++opIds.companies;
+      const companiesSignal = nextSignal('companies');
       try {
-        const res = await getCompanies();
-        if (epoch !== sessionEpoch) return;
+        const res = await getCompanies(companiesSignal);
+        if (epoch !== sessionEpoch || companiesOpId !== opIds.companies) return;
         state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
-      } catch {
-        if (epoch !== sessionEpoch) return;
+      } catch (err) {
+        if (epoch !== sessionEpoch || companiesOpId !== opIds.companies || isAbortError(err)) return;
         state.companies = [];
       }
       const parentId = getQueryParam('parent_id');
@@ -286,7 +445,7 @@ function bindEvents() {
       if (parentId) {
         state.shockParentRunId = parentId;
         state.shockChildRunId = childId;
-        await loadParentAndChild(parentId, childId);
+        await loadParentAndChild(parentId, childId, epoch);
         if (epoch !== sessionEpoch) return;
         if (!state.shockParentRun) {
           state.shockParentRunId = null;

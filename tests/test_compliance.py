@@ -378,3 +378,139 @@ def test_T_FR06_03_output_citation_and_grounding_validation() -> None:
     assert "unaddressed_challenges" in j_codes
     assert "invalid_forecast_id" in j_codes
     assert "ungrounded_numeric_claim" in j_codes
+
+
+def test_signed_numeric_mismatch_and_percentage_punctuation() -> None:
+    from backend.app.schemas.evidence import ClaimRecord
+
+    claims = [
+        ClaimRecord(
+            claim_id="cl_pos_100",
+            entity_id="FICT_IND_01",
+            claim_type="filing_fact",
+            proposition="FICT_IND_01 revenue in FY2026-Q2 was 100 INR crore",
+            value="100",
+            unit="INR_CRORE",
+            period="FY2026-Q2",
+            basis="consolidated",
+            support_status="verified",
+        ),
+        ClaimRecord(
+            claim_id="cl_neg_50",
+            entity_id="FICT_IND_01",
+            claim_type="filing_fact",
+            proposition="FICT_IND_01 operating loss in FY2026-Q2 was -50 INR crore",
+            value="-50",
+            unit="INR_CRORE",
+            period="FY2026-Q2",
+            basis="consolidated",
+            support_status="verified",
+        ),
+    ]
+
+    # Signed numeric mismatch: -100 != 100
+    neg_mismatch = AgentArgument(
+        argument_id="arg_signed_bad",
+        role="fundamental",
+        phase="initial",
+        stance="oppose",
+        supporting_claim_ids=["cl_pos_100"],
+        inference="Revenue in FY2026-Q2 was -100 INR crore.",
+        status="valid",
+    )
+    neg_report = validate_agent_argument(neg_mismatch, claims, expected_entity_id="FICT_IND_01")
+    assert neg_report.valid is False
+    assert any(v.code == "ungrounded_numeric_claim" for v in neg_report.violations)
+
+    # Signed numeric match: -50 == -50
+    neg_ok = AgentArgument(
+        argument_id="arg_signed_ok",
+        role="fundamental",
+        phase="initial",
+        stance="oppose",
+        supporting_claim_ids=["cl_neg_50"],
+        inference="Operating loss in FY2026-Q2 was -50 INR crore.",
+        status="valid",
+    )
+    assert validate_agent_argument(neg_ok, claims, expected_entity_id="FICT_IND_01").valid is True
+
+    # Percentage followed by period or EOS ("100%." / "100%") must be tokenized as PERCENT
+    for pct_text in ("Revenue was 100%.", "Revenue was 100%"):
+        pct_arg = AgentArgument(
+            argument_id="arg_pct_bad",
+            role="fundamental",
+            phase="initial",
+            stance="support",
+            supporting_claim_ids=["cl_pos_100"],
+            inference=pct_text,
+            status="valid",
+        )
+        pct_report = validate_agent_argument(pct_arg, claims, expected_entity_id="FICT_IND_01")
+        assert pct_report.valid is False
+        assert any(v.code == "unit_mismatch" for v in pct_report.violations)
+
+
+def test_currency_period_date_and_unsupported_allegation_rejection() -> None:
+    registry = get_default_register()
+    result = admit(
+        _build_fict_ind01_candidates(),
+        registry,
+        AS_OF,
+        expected_entity_id="FICT_IND_01",
+    )
+
+    # Currency mismatch: USD against INR_CRORE
+    curr_arg = AgentArgument(
+        argument_id="arg_curr_bad",
+        role="fundamental",
+        phase="initial",
+        stance="support",
+        supporting_claim_ids=["cl_fict_ind01_rev_q2"],
+        inference="Revenue in FY2026-Q2 was USD 1420.50.",
+        status="valid",
+    )
+    curr_report = validate_agent_argument(curr_arg, result.allowed_claims, expected_entity_id="FICT_IND_01")
+    assert curr_report.valid is False
+    assert any(v.code == "currency_mismatch" for v in curr_report.violations)
+
+    # Period mismatch: FY2025-Q1 against FY2026-Q2
+    period_arg = AgentArgument(
+        argument_id="arg_period_bad",
+        role="fundamental",
+        phase="initial",
+        stance="support",
+        supporting_claim_ids=["cl_fict_ind01_rev_q2"],
+        inference="Revenue in FY2025-Q1 was 1420.50 INR crore.",
+        status="valid",
+    )
+    period_report = validate_agent_argument(period_arg, result.allowed_claims, expected_entity_id="FICT_IND_01")
+    assert period_report.valid is False
+    assert any(v.code == "period_mismatch" for v in period_report.violations)
+
+    # Unsupported date: 2026-12-31 not in cited claims
+    date_arg = AgentArgument(
+        argument_id="arg_date_bad",
+        role="fundamental",
+        phase="initial",
+        stance="support",
+        supporting_claim_ids=["cl_fict_ind01_rev_q2"],
+        inference="As of 2026-12-31, revenue was 1420.50 INR crore.",
+        status="valid",
+    )
+    date_report = validate_agent_argument(date_arg, result.allowed_claims, expected_entity_id="FICT_IND_01")
+    assert date_report.valid is False
+    assert any(v.code == "unsupported_date" for v in date_report.violations)
+
+    # Unsupported qualitative/fraud allegation citing an unrelated valid claim ID
+    fraud_arg = AgentArgument(
+        argument_id="arg_fraud_bad",
+        role="fundamental",
+        phase="initial",
+        stance="oppose",
+        supporting_claim_ids=["cl_fict_ind01_rev_q2"],
+        inference="Revenue was 1420.50 INR crore, and management committed accounting fraud.",
+        status="valid",
+    )
+    fraud_report = validate_agent_argument(fraud_arg, result.allowed_claims, expected_entity_id="FICT_IND_01")
+    assert fraud_report.valid is False
+    assert any(v.code == "unsupported_qualitative_allegation" for v in fraud_report.violations)

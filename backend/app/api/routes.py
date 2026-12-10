@@ -23,7 +23,7 @@ from backend.app.education.brief import render_investor_brief
 from backend.app.compliance.shocks import inspect_shock
 from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
-from backend.app.orchestration.worker import BoundedRunWorker, QueuedJob, QueueFullError, MAX_PENDING_RUNS
+from backend.app.orchestration.worker import MAX_PENDING_RUNS, QueuedJob, QueueFullError
 from backend.app.policy import InstitutionalPolicy
 from backend.app.records.db import connect
 from backend.app.records.hashing import canonical_hash
@@ -33,7 +33,7 @@ from backend.app.records.repository import (
     ResearchRepository,
     SessionIsolationError,
 )
-from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel
+from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel, validate_identifier
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ResearchRun
 from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
@@ -129,15 +129,98 @@ def _api_error(
     )
 
 
+def _parse_origin(raw_origin: str) -> tuple[str, str, int] | None:
+    """Parse an Origin string strictly into (scheme, host, port) or None if invalid/opaque."""
+    candidate = raw_origin.strip()
+    if not candidate or candidate.lower() == "null":
+        return None
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        return None
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or not parsed.netloc:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    resolved_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, hostname, resolved_port)
+
+
 def _check_same_origin(request: Request) -> None:
-    """CSRF origin check on mutating requests when Origin header is present."""
-    origin = request.headers.get("origin")
-    if not origin:
+    """Strict CSRF origin check on mutating requests when Origin header is present."""
+    raw_origin = request.headers.get("origin")
+    if raw_origin is None:
         return
-    parsed = urlparse(origin)
-    host = request.headers.get("host", "")
-    if parsed.netloc and host and parsed.netloc != host:
+
+    origin_parts = _parse_origin(raw_origin)
+    if origin_parts is None:
         raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+
+    # Check explicit non-wildcard trusted_origins from server config if provided.
+    settings: Settings | None = getattr(getattr(request.app, "state", None), "settings", None)
+    if settings is not None:
+        for trusted in getattr(settings, "trusted_origins", ()):
+            if not isinstance(trusted, str) or trusted.strip() == "*":
+                continue
+            trusted_parts = _parse_origin(trusted)
+            if trusted_parts is not None and origin_parts == trusted_parts:
+                return
+
+    req_scheme = (request.url.scheme or "").lower()
+    if req_scheme not in ("http", "https"):
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+
+    host_header = request.headers.get("host", "").strip()
+    if not host_header:
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+    try:
+        host_parsed = urlparse(f"{req_scheme}://{host_header}")
+        req_host = (host_parsed.hostname or "").lower()
+        req_port = host_parsed.port if host_parsed.port is not None else (443 if req_scheme == "https" else 80)
+    except ValueError as exc:
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.") from exc
+
+    if not req_host or host_parsed.username is not None or host_parsed.password is not None:
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+
+    if origin_parts != (req_scheme, req_host, req_port):
+        raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
+
+
+def _is_secure_cookie(request: Request, settings: Settings) -> bool:
+    """Determine Secure cookie flag from explicit config or HTTPS/non-local scheme."""
+    if settings.secure_cookies is not None:
+        return settings.secure_cookies
+    if (request.url.scheme or "").lower() == "https":
+        return True
+    host = (request.url.hostname or "").lower()
+    return host not in {"localhost", "127.0.0.1", "::1", "testserver"}
+
+
+def _policy_summary() -> dict[str, Any]:
+    """Return canonical server-locked InstitutionalPolicy thresholds for API responses."""
+    policy = InstitutionalPolicy()
+    return {
+        "max_position_pct": float(policy.max_position_weight),
+        "max_sector_pct": float(policy.max_sector_weight),
+        "min_cash_pct": float(policy.min_cash_weight),
+        "target_position_pct": float(policy.target_position_weight),
+        "eligibility_min_p": float(policy.min_eligibility_probability),
+        "fee_bps": policy.fee_bps,
+        "stress_max_loss_pct": float(policy.stress_budget_max_loss),
+        "drawdown_latch_pct": float(policy.drawdown_latch_threshold),
+        "policy_hash": policy.policy_hash,
+    }
 
 
 def _get_state(request: Request) -> Any:
@@ -230,7 +313,7 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
     settings: Settings = state.settings
 
     expected_passcode = settings.demo_passcode.get_secret_value().strip() or DEFAULT_LOCAL_PASSCODE
-    if not hmac.compare_digest(payload.passcode, expected_passcode):
+    if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
         raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
 
     if payload.mode == "real":
@@ -252,7 +335,7 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
         value=raw_token,
         httponly=True,
         samesite="strict",
-        secure=False,
+        secure=_is_secure_cookie(request, settings),
         max_age=8 * 3600,
     )
     return CreateSessionResponse(session_id=session_id, mode=payload.mode, expires_at=expires_at.isoformat())
@@ -302,6 +385,14 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     _check_same_origin(request)
     if not idempotency_key or not idempotency_key.strip():
         raise _api_error(400, code="missing_idempotency_key", message="Idempotency-Key header is required.")
+    try:
+        validate_identifier(idempotency_key)
+    except ValueError as exc:
+        raise _api_error(
+            422,
+            code="invalid_idempotency_key",
+            message="Idempotency-Key header must be a valid identifier (1-128 chars: A-Z, a-z, 0-9, ., _, :, -).",
+        ) from exc
 
     state = _get_state(request)
     settings: Settings = state.settings
@@ -528,6 +619,8 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
     return {
         "run_id": run.run_id,
         "parent_id": run.parent_id,
+        "company_ids": list(run.company_ids),
+        "policy": _policy_summary(),
         "status": run.status,
         "stage": run.stage,
         "progress": stage_progress,
@@ -560,13 +653,35 @@ def list_run_evidence(
     manifest = bundle.get("manifest") or {}
     decisions = manifest.get("evidence_decisions", [])
     claims = bundle.get("run_claims", [])
+    page_claims = [dict(c) for c in claims[offset : offset + limit]]
+    claim_ids = [c["claim_id"] for c in page_claims if c.get("claim_id")]
+    if claim_ids:
+        placeholders = ",".join("?" for _ in claim_ids)
+        with connect(_get_state(request).db_path) as conn:
+            claim_rows = conn.execute(
+                f"""
+                SELECT claim_id, entity_id, proposition, value, unit, period
+                FROM claims
+                WHERE claim_id IN ({placeholders})
+                """,
+                tuple(claim_ids),
+            ).fetchall()
+        claim_meta = {row["claim_id"]: dict(row) for row in claim_rows}
+        for c in page_claims:
+            meta = claim_meta.get(c.get("claim_id"))
+            if meta:
+                c["entity_id"] = meta["entity_id"]
+                c["proposition"] = meta["proposition"]
+                c["value"] = meta["value"]
+                c["unit"] = meta["unit"]
+                c["period"] = meta["period"]
     return {
         "run_id": run_id,
         "total_decisions": len(decisions),
         "offset": offset,
         "limit": limit,
         "decisions": decisions[offset : offset + limit],
-        "run_claims": claims[offset : offset + limit],
+        "run_claims": page_claims,
     }
 
 
@@ -622,6 +737,8 @@ def export_run_bundle(
         "schema_version": "1.0",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "run_id": run.run_id,
+        "company_ids": list(run.company_ids),
+        "policy": _policy_summary(),
         "status": run.status,
         "data_mode": run.data_mode,
         "model_mode": run.model_mode,

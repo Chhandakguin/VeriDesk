@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     daily_usd_cap: Decimal = Decimal("0")
     demo_passcode: SecretStr = Field(default=SecretStr(""), repr=False)
     session_secret: SecretStr = Field(default=SecretStr(""), repr=False)
+    secure_cookies: bool | None = None
+    trusted_origins: list[str] = Field(default_factory=list)
 
 
 @lru_cache(maxsize=1)

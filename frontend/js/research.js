@@ -17,11 +17,13 @@ import {
   getRun,
   getRunEvidence,
   getRunExport,
+  isAbortError,
 } from './api.js';
 import {
   TERMINAL_RUN_STATUSES,
   createInitialState,
   deriveUiState,
+  resolveClaimReference,
 } from './state.js';
 import {
   renderEvidenceDrawerContent,
@@ -42,8 +44,40 @@ let pendingRunSignature = null;
 let authDialog = null;
 let sessionEpoch = 0;
 
+const controllers = new Map();
+const opIds = {
+  readiness: 0,
+  companies: 0,
+  restore: 0,
+  submit: 0,
+  poll: 0,
+  evidence: 0,
+  drawer: 0,
+  audit: 0,
+};
+
+function nextSignal(key) {
+  const prev = controllers.get(key);
+  if (prev) prev.abort();
+  if (typeof AbortController === 'undefined') return undefined;
+  const ctrl = new AbortController();
+  controllers.set(key, ctrl);
+  return ctrl.signal;
+}
+
+function abortAllControllers() {
+  for (const ctrl of controllers.values()) {
+    ctrl.abort();
+  }
+  controllers.clear();
+}
+
 function resetSessionState() {
   sessionEpoch += 1;
+  abortAllControllers();
+  for (const k of Object.keys(opIds)) {
+    opIds[k] += 1;
+  }
   clearTimeout(activePollTimer);
   activePollTimer = null;
   isSubmittingRun = false;
@@ -54,10 +88,12 @@ function resetSessionState() {
   state.activeRunStartedAt = null;
   state.activeRunEndedAt = null;
   state.evidenceList = [];
+  state.runClaims = [];
   state.lastAuditExport = null;
   state.selectedCompanyId = '';
   state.companies = [];
   state.banner = null;
+  renderEvidenceDrawerContent({ loading: false });
   document.getElementById('evidence-drawer')?.close();
   document.getElementById('audit-dialog')?.close();
 }
@@ -107,15 +143,20 @@ function setBannerFromError(err, contextLabel) {
 }
 
 async function bootstrap() {
+  const epoch = sessionEpoch;
+  const readinessOpId = ++opIds.readiness;
+  const readinessSignal = nextSignal('readiness');
   renderProgressStepsMarkup();
 
   try {
-    const readiness = await getReadiness();
+    const readiness = await getReadiness(readinessSignal);
+    if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness) return;
     state.readiness = readiness;
     state.readinessOk = true;
     state.sessionMode = readiness.data_mode || 'fixture';
     authDialog?.setDefaultMode(state.sessionMode);
   } catch (err) {
+    if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness || isAbortError(err)) return;
     if (err instanceof ApiError && err.status === 503) {
       state.readiness = err.payload;
       state.readinessOk = false;
@@ -134,19 +175,24 @@ async function bootstrap() {
     }
   }
 
-  await loadCompanies(true);
+  await loadCompanies(true, epoch);
+  if (epoch !== sessionEpoch) return;
 
   const queryRunId = getQueryParam('run_id');
   if (queryRunId && state.sessionAuthenticated) {
-    await restoreRunFromUrl(queryRunId);
+    await restoreRunFromUrl(queryRunId, epoch);
+    if (epoch !== sessionEpoch) return;
   }
 
   syncUi();
 }
 
-async function loadCompanies(silentAuthFail = false) {
+async function loadCompanies(silentAuthFail = false, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.companies;
+  const signal = nextSignal('companies');
   try {
-    const res = await getCompanies();
+    const res = await getCompanies(signal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.companies) return;
     state.sessionAuthenticated = true;
     state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
     if (!state.selectedCompanyId && state.companies.length > 0) {
@@ -154,6 +200,7 @@ async function loadCompanies(silentAuthFail = false) {
       state.selectedCompanyId = first.company_id || first.id || first.ticker || first.symbol || '';
     }
   } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.companies || isAbortError(err)) return;
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       state.sessionAuthenticated = false;
       state.companies = [];
@@ -163,10 +210,14 @@ async function loadCompanies(silentAuthFail = false) {
   }
 }
 
-async function restoreRunFromUrl(runId) {
+async function restoreRunFromUrl(runId, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.restore;
+  const signal = nextSignal('restore');
   try {
-    const run = await getRun(runId);
-    state.activeRunId = run.run_id || runId;
+    const run = await getRun(runId, signal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.restore) return;
+    const resolvedRunId = run.run_id || runId;
+    state.activeRunId = resolvedRunId;
     state.activeRun = run;
     state.activeRunStartedAt = null;
     state.activeRunEndedAt = null;
@@ -178,12 +229,14 @@ async function restoreRunFromUrl(runId) {
       if (status !== 'failed' && status !== 'partial') {
         state.banner = null;
       }
-      await loadRunEvidence(state.activeRunId);
+      await loadRunEvidence(resolvedRunId, expectedEpoch);
+      if (expectedEpoch !== sessionEpoch || opId !== opIds.restore) return;
     } else {
       state.activeRunStartedAt = Date.now();
-      pollBaselineRun(state.activeRunId, 0);
+      pollBaselineRun(resolvedRunId, 0, expectedEpoch);
     }
   } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.restore || isAbortError(err)) return;
     if (err instanceof ApiError && err.status === 404) {
       state.banner = {
         level: 'warn',
@@ -214,9 +267,17 @@ async function triggerBaselineRun() {
   if (isSubmittingRun) return;
   isSubmittingRun = true;
 
+  const epoch = sessionEpoch;
+  const opId = ++opIds.submit;
+  const signal = nextSignal('submit');
+  controllers.get('poll')?.abort();
+  opIds.poll += 1;
+
   clearTimeout(activePollTimer);
+  activePollTimer = null;
   state.banner = null;
   state.evidenceList = [];
+  state.runClaims = [];
   state.activeRunStartedAt = Date.now();
   state.activeRunEndedAt = null;
   setActiveTab('overview');
@@ -232,7 +293,10 @@ async function triggerBaselineRun() {
     const created = await createRun(
       { companyId: state.selectedCompanyId, dataMode },
       pendingRunIdempotencyKey,
+      signal,
     );
+    if (epoch !== sessionEpoch || opId !== opIds.submit) return;
+
     pendingRunIdempotencyKey = null;
     pendingRunSignature = null;
 
@@ -245,18 +309,23 @@ async function triggerBaselineRun() {
     };
     setQueryParams({ run_id: created.run_id });
     syncUi();
-    pollBaselineRun(created.run_id, 0);
+    pollBaselineRun(created.run_id, 0, epoch);
   } catch (err) {
+    if (epoch !== sessionEpoch || opId !== opIds.submit || isAbortError(err)) return;
     setBannerFromError(err, 'Starting research');
     syncUi();
   } finally {
-    isSubmittingRun = false;
+    if (epoch === sessionEpoch && opId === opIds.submit) {
+      isSubmittingRun = false;
+    }
   }
 }
 
-function pollBaselineRun(runId, attempt) {
+function pollBaselineRun(runId, attempt, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.poll;
   const delayMs = attempt < 20 ? 1500 : 3000;
   if (attempt > 90) {
+    if (expectedEpoch !== sessionEpoch || state.activeRunId !== runId) return;
     state.banner = {
       level: 'warn',
       title: 'Research is taking longer than expected',
@@ -269,9 +338,11 @@ function pollBaselineRun(runId, attempt) {
   }
 
   activePollTimer = setTimeout(async () => {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.poll || state.activeRunId !== runId) return;
+    const signal = nextSignal('poll');
     try {
-      const run = await getRun(runId);
-      if (state.activeRunId !== runId) return;
+      const run = await getRun(runId, signal);
+      if (expectedEpoch !== sessionEpoch || opId !== opIds.poll || state.activeRunId !== runId) return;
       state.activeRun = run;
       const status = String(run.status || '').toLowerCase();
 
@@ -289,82 +360,136 @@ function pollBaselineRun(runId, attempt) {
         } else {
           state.banner = null;
         }
-        await loadRunEvidence(runId);
-        if (state.activeRunId !== runId) return;
+        await loadRunEvidence(runId, expectedEpoch);
+        if (expectedEpoch !== sessionEpoch || opId !== opIds.poll || state.activeRunId !== runId) return;
         syncUi();
         return;
       }
 
       syncUi();
-      pollBaselineRun(runId, attempt + 1);
+      pollBaselineRun(runId, attempt + 1, expectedEpoch);
     } catch (err) {
-      if (state.activeRunId !== runId) return;
+      if (expectedEpoch !== sessionEpoch || opId !== opIds.poll || state.activeRunId !== runId || isAbortError(err)) {
+        return;
+      }
       setBannerFromError(err, 'Checking research progress');
       syncUi();
     }
   }, delayMs);
 }
 
-async function loadRunEvidence(runId) {
+async function loadRunEvidence(runId, expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.evidence;
+  const signal = nextSignal('evidence');
   try {
-    const res = await getRunEvidence(runId, { limit: 100, offset: 0 });
-    state.evidenceList = Array.isArray(res)
-      ? res
-      : res?.decisions || res?.items || res?.evidence || res?.run_claims || [];
-  } catch {
+    const res = await getRunEvidence(runId, { limit: 100, offset: 0 }, signal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.evidence || state.activeRunId !== runId) return;
+    if (Array.isArray(res)) {
+      state.evidenceList = res;
+      state.runClaims = [];
+    } else {
+      state.evidenceList = res?.decisions || res?.items || res?.evidence || [];
+      state.runClaims = Array.isArray(res?.run_claims) ? res.run_claims : [];
+    }
+  } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.evidence || state.activeRunId !== runId || isAbortError(err)) {
+      return;
+    }
     state.evidenceList = [];
+    state.runClaims = [];
   }
 }
 
 async function openEvidenceByClaimId(claimId, triggerBtn) {
-  const match = state.evidenceList.find(
-    (item) => item.claim_id === claimId || item.id === claimId || item.evidence_id === claimId,
-  );
-  const firstVerified = state.evidenceList.find((item) => item.status === 'verified' && item.evidence_id);
-  const evidenceId =
-    match?.evidence_id ||
-    (Array.isArray(match?.evidence_ids) ? match.evidence_ids[0] : null) ||
-    firstVerified?.evidence_id ||
-    claimId;
-  await openEvidenceDrawer(String(evidenceId), triggerBtn);
+  const drawer = document.getElementById('evidence-drawer');
+  if (!drawer || !state.activeRunId) return;
+
+  const resolved = resolveClaimReference(claimId, {
+    decisions: state.evidenceList,
+    runClaims: state.runClaims,
+    run: state.activeRun,
+  });
+
+  if (resolved.kind === 'calculation') {
+    controllers.get('drawer')?.abort();
+    opIds.drawer += 1;
+    state.lastFocusedElement = triggerBtn || document.activeElement;
+    renderEvidenceDrawerContent({
+      loading: false,
+      calculation: resolved.calculation,
+      refId: resolved.refId,
+    });
+    if (!drawer.open) drawer.showModal();
+    return;
+  }
+
+  if (resolved.kind === 'unresolved') {
+    controllers.get('drawer')?.abort();
+    opIds.drawer += 1;
+    state.lastFocusedElement = triggerBtn || document.activeElement;
+    renderEvidenceDrawerContent({
+      loading: false,
+      error: resolved.reason,
+      refId: resolved.refId,
+    });
+    if (!drawer.open) drawer.showModal();
+    return;
+  }
+
+  await openEvidenceDrawer(resolved.evidenceId, triggerBtn);
 }
 
 async function openEvidenceDrawer(evidenceId, triggerBtn) {
   const drawer = document.getElementById('evidence-drawer');
-  if (!drawer || !state.activeRunId) return;
+  const runId = state.activeRunId;
+  if (!drawer || !runId) return;
+
+  const epoch = sessionEpoch;
+  const opId = ++opIds.drawer;
+  const signal = nextSignal('drawer');
 
   state.lastFocusedElement = triggerBtn || document.activeElement;
-  renderEvidenceDrawerContent({ loading: true });
+  renderEvidenceDrawerContent({ loading: true, refId: evidenceId });
   if (!drawer.open) drawer.showModal();
 
   try {
-    const detail = await getEvidenceDetail(state.activeRunId, evidenceId);
-    renderEvidenceDrawerContent({ loading: false, detail });
+    const detail = await getEvidenceDetail(runId, evidenceId, signal);
+    if (epoch !== sessionEpoch || opId !== opIds.drawer || state.activeRunId !== runId) return;
+    renderEvidenceDrawerContent({ loading: false, detail, refId: evidenceId });
   } catch (err) {
+    if (epoch !== sessionEpoch || opId !== opIds.drawer || state.activeRunId !== runId || isAbortError(err)) return;
     renderEvidenceDrawerContent({
       loading: false,
       error: err?.message || 'Unable to retrieve evidence passage.',
+      refId: evidenceId,
     });
   }
 }
 
 async function handleAuditExport() {
-  if (!state.activeRunId) return;
+  const runId = state.activeRunId;
+  if (!runId) return;
   const dialog = document.getElementById('audit-dialog');
   const pre = document.getElementById('audit-json-content');
   const dlBtn = document.getElementById('download-audit-btn');
   if (!dialog || !pre) return;
+
+  const epoch = sessionEpoch;
+  const opId = ++opIds.audit;
+  const signal = nextSignal('audit');
 
   pre.textContent = 'Preparing rights-filtered research records…';
   if (dlBtn) dlBtn.hidden = true;
   if (!dialog.open) dialog.showModal();
 
   try {
-    const bundle = await getRunExport(state.activeRunId);
+    const bundle = await getRunExport(runId, signal);
+    if (epoch !== sessionEpoch || opId !== opIds.audit || state.activeRunId !== runId) return;
     state.lastAuditExport = bundle;
     pre.textContent = JSON.stringify(bundle, null, 2);
     if (dlBtn) dlBtn.hidden = false;
   } catch (err) {
+    if (epoch !== sessionEpoch || opId !== opIds.audit || state.activeRunId !== runId || isAbortError(err)) return;
     pre.textContent = `Could not export research records: ${err?.message || 'Unknown error'}`;
   }
 }
@@ -389,11 +514,11 @@ function bindEvents() {
       const epoch = sessionEpoch;
       state.sessionAuthenticated = true;
       state.sessionMode = mode;
-      await loadCompanies(false);
+      await loadCompanies(false, epoch);
       if (epoch !== sessionEpoch) return;
       const queryRunId = getQueryParam('run_id');
       if (queryRunId) {
-        await restoreRunFromUrl(queryRunId);
+        await restoreRunFromUrl(queryRunId, epoch);
         if (epoch !== sessionEpoch) return;
         if (!state.activeRun) {
           setQueryParams({ run_id: null });

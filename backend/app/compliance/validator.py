@@ -14,13 +14,26 @@ from backend.app.schemas.common import NonEmptyStr, StrictModel
 from backend.app.schemas.evidence import ClaimRecord
 
 _DATE_OR_PERIOD_RE = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}\b|\bFY\d{4}(?:-Q[1-4]|-H[1-2])?\b|\b[QH][1-4]\b",
+    r"\b\d{4}-\d{2}-\d{2}\b|\bFY\d{2,4}(?:-?[QH][1-4])?\b|\b[QH][1-4]\b",
     re.IGNORECASE,
 )
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![A-Za-z0-9_])")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_FY_SUBPERIOD_RE = re.compile(r"^FY(\d{2,4})-?([QH][1-4])$", re.IGNORECASE)
+_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_+-])([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![A-Za-z0-9_])"
+)
 _NUMBER_WITH_UNIT_RE = re.compile(
-    r"(?P<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
-    r"(?P<unit>%|percent|pct|crore|cr|lakh|lakhs|inr|usd|bps|x|ratio)\b",
+    r"(?<![A-Za-z0-9_+-])(?P<num>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
+    r"(?P<unit>%(?![A-Za-z0-9_])|(?:percent|pct|crore|cr|lakh|lakhs|inr|usd|eur|gbp|bps|x|ratio)\b)",
+    re.IGNORECASE,
+)
+_CURRENCY_PREFIX_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<curr>inr|usd|eur|gbp|\$|€|£)\s*"
+    r"(?P<num>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_FOREIGN_CURRENCY_RE = re.compile(
+    r"\b(?P<curr>USD|EUR|GBP)\b|(?P<sym>[$€£])(?=\s*[+-]?\d)",
     re.IGNORECASE,
 )
 
@@ -34,10 +47,49 @@ _UNIT_ALIASES: dict[str, str] = {
     "lakhs": "INR_LAKH",
     "inr": "INR",
     "usd": "USD",
+    "eur": "EUR",
+    "gbp": "GBP",
+    "$": "USD",
+    "€": "EUR",
+    "£": "GBP",
     "bps": "BPS",
     "x": "RATIO",
     "ratio": "RATIO",
 }
+
+_CURRENCY_UNITS: frozenset[str] = frozenset({"INR", "USD", "EUR", "GBP"})
+
+# High-risk qualitative/misconduct allegations that must not pass merely by citing an unrelated claim ID.
+_HIGH_RISK_ALLEGATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("fraud", re.compile(r"\bfraud(?:ulent|ster|s)?\b", re.IGNORECASE)),
+    ("embezzlement", re.compile(r"\bembezzl(?:e|ed|ing|ement)\b", re.IGNORECASE)),
+    (
+        "bribery_or_illicit_finance",
+        re.compile(
+            r"\b(?:bribe(?:ry|s|d|ing)?|kickbacks?|money\s+laundering|insider\s+trading)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "accounting_manipulation",
+        re.compile(
+            r"\b(?:accounting\s+manipulation|cooked\s+books|"
+            r"fictitious\s+(?:revenue|sales|profit|assets?|accounts?)|"
+            r"fabricat(?:ed|ing)\s+(?:numbers|results|filings|accounts?))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "regulatory_or_criminal_probe",
+        re.compile(
+            r"\b(?:sebi|sec|sfio|cbi|ed)\s+(?:investigation|probe|raid|enforcement|charges?|action)\b"
+            r"|\bcriminal\s+(?:charges?|indictment|prosecution)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("insolvency_bankruptcy", re.compile(r"\b(?:bankrupt(?:cy)?|insolven(?:t|cy))\b", re.IGNORECASE)),
+    ("whistleblower_misconduct", re.compile(r"\bwhistleblower\b", re.IGNORECASE)),
+)
 
 
 class ValidationViolation(StrictModel):
@@ -89,6 +141,35 @@ def _collect_grounded_numbers(
     return grounded
 
 
+def _collect_grounded_periods_and_dates(claims: Iterable[ClaimRecord]) -> set[str]:
+    grounded: set[str] = set()
+
+    def _add_token(tok: str) -> None:
+        upper = tok.strip().upper()
+        if not upper:
+            return
+        grounded.add(upper)
+        sub = _FY_SUBPERIOD_RE.match(upper)
+        if sub:
+            grounded.add(f"FY{sub.group(1)}")
+            grounded.add(sub.group(2))
+
+    for claim in claims:
+        if claim.period:
+            _add_token(claim.period)
+        for match in _DATE_OR_PERIOD_RE.finditer(claim.proposition):
+            _add_token(match.group(0))
+    return grounded
+
+
+def _is_currency_compatible(norm_unit: str, expected_units: set[str]) -> bool:
+    if norm_unit in expected_units:
+        return True
+    if norm_unit == "INR" and any(u.startswith("INR") for u in expected_units):
+        return True
+    return False
+
+
 def _check_unit_consistency(
     text: str,
     cited_claims: list[ClaimRecord],
@@ -98,7 +179,10 @@ def _check_unit_consistency(
     cleaned = _DATE_OR_PERIOD_RE.sub(" ", text)
 
     claim_units_by_value: dict[Decimal, set[str]] = {}
+    all_claim_units: set[str] = set()
     for claim in cited_claims:
+        if claim.unit:
+            all_claim_units.add(claim.unit.upper())
         if claim.value is not None and claim.unit:
             try:
                 val = Decimal(str(claim.value).replace(",", "")).normalize()
@@ -106,6 +190,7 @@ def _check_unit_consistency(
             except InvalidOperation:
                 continue
 
+    flagged_currencies: set[str] = set()
     for match in _NUMBER_WITH_UNIT_RE.finditer(cleaned):
         raw_num = match.group("num").replace(",", "")
         raw_unit = match.group("unit").lower()
@@ -117,20 +202,120 @@ def _check_unit_consistency(
         except InvalidOperation:
             continue
         expected_units = claim_units_by_value.get(num_val)
-        if expected_units and norm_unit not in expected_units:
-            # Allow "INR" prefix/suffix when the claim is INR_CRORE/INR_LAKH.
-            if norm_unit == "INR" and any(u.startswith("INR") for u in expected_units):
-                continue
+        if expected_units and not _is_currency_compatible(norm_unit, expected_units):
+            is_currency_err = norm_unit in _CURRENCY_UNITS
+            if is_currency_err:
+                flagged_currencies.add(norm_unit)
             violations.append(
                 ValidationViolation(
-                    code="unit_mismatch",
+                    code="currency_mismatch" if is_currency_err else "unit_mismatch",
                     field=field_name,
                     message=(
-                        f"Value {raw_num} stated with unit '{norm_unit}' does not match "
+                        f"Value {raw_num} stated with {'currency' if is_currency_err else 'unit'} "
+                        f"'{norm_unit}' does not match cited claim unit(s) {sorted(expected_units)}."
+                    ),
+                )
+            )
+
+    for match in _CURRENCY_PREFIX_NUMBER_RE.finditer(cleaned):
+        raw_num = match.group("num").replace(",", "")
+        raw_curr = match.group("curr").lower()
+        norm_curr = _UNIT_ALIASES.get(raw_curr)
+        if not norm_curr:
+            continue
+        try:
+            num_val = Decimal(raw_num).normalize()
+        except InvalidOperation:
+            continue
+        expected_units = claim_units_by_value.get(num_val)
+        if expected_units and not _is_currency_compatible(norm_curr, expected_units):
+            flagged_currencies.add(norm_curr)
+            violations.append(
+                ValidationViolation(
+                    code="currency_mismatch",
+                    field=field_name,
+                    message=(
+                        f"Value {raw_num} stated with currency '{norm_curr}' does not match "
                         f"cited claim unit(s) {sorted(expected_units)}."
                     ),
                 )
             )
+
+    for match in _FOREIGN_CURRENCY_RE.finditer(cleaned):
+        raw_tok = (match.group("curr") or match.group("sym") or "").lower()
+        norm_curr = _UNIT_ALIASES.get(raw_tok)
+        if not norm_curr or norm_curr in flagged_currencies:
+            continue
+        in_claims = any(
+            (c.unit and c.unit.upper() == norm_curr)
+            or (norm_curr.lower() in c.proposition.lower())
+            for c in cited_claims
+        )
+        if not in_claims and (
+            any(u.startswith("INR") for u in all_claim_units) or not cited_claims or all_claim_units
+        ):
+            flagged_currencies.add(norm_curr)
+            violations.append(
+                ValidationViolation(
+                    code="currency_mismatch",
+                    field=field_name,
+                    message=(
+                        f"Currency '{norm_curr}' is not grounded in cited admitted claims "
+                        f"(claim units: {sorted(all_claim_units)})."
+                    ),
+                )
+            )
+    return violations
+
+
+def _check_period_and_date_consistency(
+    text: str,
+    grounded_periods_and_dates: set[str],
+    field_name: str,
+) -> list[ValidationViolation]:
+    violations: list[ValidationViolation] = []
+    seen_tokens: set[str] = set()
+    for match in _DATE_OR_PERIOD_RE.finditer(text):
+        tok = match.group(0).upper()
+        if tok in seen_tokens:
+            continue
+        seen_tokens.add(tok)
+        if tok not in grounded_periods_and_dates:
+            is_date = bool(_ISO_DATE_RE.match(tok))
+            violations.append(
+                ValidationViolation(
+                    code="unsupported_date" if is_date else "period_mismatch",
+                    field=field_name,
+                    message=(
+                        f"{'Date' if is_date else 'Period'} '{tok}' is not grounded in "
+                        f"cited admitted claims ({sorted(grounded_periods_and_dates)})."
+                    ),
+                )
+            )
+    return violations
+
+
+def _check_qualitative_allegations(
+    text: str,
+    cited_claims: list[ClaimRecord],
+    field_name: str,
+) -> list[ValidationViolation]:
+    violations: list[ValidationViolation] = []
+    for label, pattern in _HIGH_RISK_ALLEGATION_PATTERNS:
+        if pattern.search(text):
+            supported = any(pattern.search(c.proposition) for c in cited_claims)
+            if not supported:
+                violations.append(
+                    ValidationViolation(
+                        code="unsupported_qualitative_allegation",
+                        field=field_name,
+                        message=(
+                            f"High-risk qualitative/allegation term ({label}) is not supported by "
+                            "any cited admitted claim proposition (heuristic lexical check; "
+                            "withheld rather than treated as verified)."
+                        ),
+                    )
+                )
     return violations
 
 
@@ -140,6 +325,7 @@ def _check_text_fields(
     grounded_numbers: set[Decimal],
 ) -> list[ValidationViolation]:
     violations: list[ValidationViolation] = []
+    grounded_periods_and_dates = _collect_grounded_periods_and_dates(cited_claims)
     for field_name, text in text_items:
         signals = detect_prompt_injection(text)
         if signals:
@@ -166,6 +352,10 @@ def _check_text_fields(
             )
 
         violations.extend(_check_unit_consistency(text, cited_claims, field_name))
+        violations.extend(
+            _check_period_and_date_consistency(text, grounded_periods_and_dates, field_name)
+        )
+        violations.extend(_check_qualitative_allegations(text, cited_claims, field_name))
     return violations
 
 

@@ -99,6 +99,63 @@ def _classify_outcome(run: Any, forecast: Any, portfolio: Any) -> OutcomeClassif
     return "complete"
 
 
+def _extract_verified_fact_summaries(
+    bundle: dict[str, Any],
+    run_claims: list[dict[str, Any]],
+    admitted_claim_ids: list[str],
+) -> list[str]:
+    """Build plain-language verified fact summaries from canonical admitted claims."""
+    claim_lookup: dict[str, Any] = {}
+    for source_key in ("allowed_claims", "claims"):
+        for item in bundle.get(source_key) or []:
+            cid = getattr(item, "claim_id", None) or (item.get("claim_id") if isinstance(item, dict) else None)
+            if cid:
+                claim_lookup[str(cid)] = item
+    for item in run_claims:
+        cid = item.get("claim_id")
+        if cid and cid not in claim_lookup and item.get("proposition"):
+            claim_lookup[str(cid)] = item
+
+    summaries: list[str] = []
+    for cid in admitted_claim_ids:
+        rec = claim_lookup.get(cid)
+        if rec is None:
+            continue
+        prop = getattr(rec, "proposition", None) or (rec.get("proposition") if isinstance(rec, dict) else None)
+        if prop:
+            summaries.append(str(prop).strip())
+
+    if summaries:
+        return _dedupe_preserve(summaries)[:4]
+    if admitted_claim_ids:
+        preview = ", ".join(admitted_claim_ids[:4])
+        suffix = "..." if len(admitted_claim_ids) > 4 else ""
+        return [f"{len(admitted_claim_ids)} compliance-admitted claim(s) recorded ({preview}{suffix})."]
+    return ["No compliance-admitted claims recorded."]
+
+
+def _extract_validated_calc_summaries(manifest: dict[str, Any], forecast: Any) -> list[str]:
+    """Build plain-language summaries of server-validated quantitative calculations."""
+    parts: list[str] = []
+    qs = manifest.get("quant_summary")
+    if isinstance(qs, dict):
+        sessions = qs.get("aligned_sessions")
+        latest = qs.get("latest_session")
+        tot_ret = qs.get("total_return")
+        if sessions is not None and latest is not None:
+            ret_note = f", total return {tot_ret}" if tot_ret is not None else ""
+            parts.append(f"{sessions} aligned trading sessions through {latest}{ret_note}.")
+    if forecast is not None and forecast.status == "committed" and forecast.p is not None:
+        pct = (Decimal(forecast.p) * Decimal("100")).quantize(Decimal("0.1"))
+        parts.append(
+            f"20-session historical frequency p = ({forecast.k} + 1) / ({forecast.n} + 2) = {pct}% "
+            f"(n={forecast.n} non-overlapping blocks)."
+        )
+    elif forecast is not None and forecast.status == "abstained":
+        parts.append("Quantitative forecast abstained (insufficient eligible blocks or alignment).")
+    return parts
+
+
 def render_investor_brief(bundle: dict[str, Any]) -> dict[str, Any]:
     """Render a deterministic InvestorBrief dictionary from a persisted run bundle."""
     run = bundle["run"]
@@ -134,23 +191,31 @@ def render_investor_brief(bundle: dict[str, Any]) -> dict[str, Any]:
         )
         return brief.model_dump(mode="json")
 
-    # What is known
+    # What is known: strictly separate verified facts & validated calculations from CRO/analyst interpretations
+    fact_summaries = _extract_verified_fact_summaries(bundle, run_claims, admitted_claim_ids)
+    calc_summaries = _extract_validated_calc_summaries(manifest, forecast)
+    known_parts: list[str] = [f"Verified facts: {' '.join(fact_summaries)}"]
+    if calc_summaries:
+        known_parts.append(f"Validated calculations: {' '.join(calc_summaries)}")
+
     if thesis is not None:
-        known_parts = [thesis.thesis_inference]
-        if admitted_claim_ids:
-            known_parts.append(f"Grounded in {len(admitted_claim_ids)} compliance-admitted claim(s).")
-        what_is_known = " ".join(known_parts)
+        known_parts.append(f"CRO interpretation: {thesis.thesis_inference}")
         claim_refs = _dedupe_preserve(list(thesis.accepted_claim_ids) or admitted_claim_ids)
     elif classification == "failed":
         err_msg = run.error.message if getattr(run, "error", None) else "Pipeline execution failed."
-        what_is_known = f"Run failed before a validated thesis could be committed ({err_msg}). No new allocation was authorized."
+        known_parts.append(
+            f"Run failed before a validated thesis could be committed ({err_msg}). No new allocation was authorized."
+        )
         claim_refs = admitted_claim_ids
     elif classification == "partial":
-        what_is_known = "Committee execution completed only partially; no full adjudication was committed and no new equity allocation was authorized."
+        known_parts.append(
+            "Committee execution completed only partially; no full adjudication was committed and no new equity allocation was authorized."
+        )
         claim_refs = admitted_claim_ids
     else:
-        what_is_known = f"{len(admitted_claim_ids)} compliance-admitted claim(s) recorded; no CRO thesis was committed."
+        known_parts.append("No CRO interpretation was committed.")
         claim_refs = admitted_claim_ids
+    what_is_known = " ".join(known_parts)
 
     # What remains uncertain
     uncertainties: list[str] = []
@@ -161,16 +226,18 @@ def render_investor_brief(bundle: dict[str, Any]) -> dict[str, Any]:
     uncertainties = _dedupe_preserve(uncertainties)
     what_remains_uncertain = " · ".join(uncertainties) if uncertainties else "No explicit analyst uncertainties recorded."
 
-    # Strongest opposing interpretation
+    # Strongest opposing interpretation (explicitly labeled as interpretation)
     opposing_parts: list[str] = []
     for arg in arguments:
         if arg.phase == "challenge" or arg.stance in ("oppose", "mixed", "insufficient"):
-            opposing_parts.append(f"[{arg.role}/{arg.phase}] {arg.inference}")
+            opposing_parts.append(f"Analyst interpretation ({arg.role}/{arg.phase}): {arg.inference}")
     opposing_parts = _dedupe_preserve(opposing_parts)
     if opposing_parts:
         strongest_opposing_view = " | ".join(opposing_parts[:2])
     elif thesis is not None and thesis.remaining_disagreement:
-        strongest_opposing_view = " · ".join(thesis.remaining_disagreement)
+        strongest_opposing_view = (
+            f"CRO interpretation (remaining disagreement): {' · '.join(thesis.remaining_disagreement)}"
+        )
     else:
         strongest_opposing_view = "No opposing specialist interpretation or challenge was recorded."
 

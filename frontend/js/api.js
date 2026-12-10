@@ -7,6 +7,10 @@
 
 const API_BASE = '/api/v1';
 
+export function isAbortError(err) {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
+
 export class ApiError extends Error {
   /**
    * @param {number} status

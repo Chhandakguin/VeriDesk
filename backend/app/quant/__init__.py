@@ -6,6 +6,14 @@ from backend.app.quant.forecast import (
     build_deterministic_forecast,
     evaluate_non_overlapping_blocks,
 )
+from backend.app.quant.operands import (
+    CALCULATION_METHOD_VERSION,
+    FinancialRatioSelection,
+    TypedOperand,
+    identify_operand,
+    parse_unit,
+    select_and_compute_ratios,
+)
 from backend.app.quant.ratios import (
     DEFAULT_RATIO_QUANT,
     build_calculation_claim,
@@ -34,13 +42,16 @@ from backend.app.quant.returns import (
 
 __all__ = [
     "AlignedPriceSeries",
+    "CALCULATION_METHOD_VERSION",
     "DEFAULT_RATIO_QUANT",
     "FORECAST_METHOD_VERSION",
+    "FinancialRatioSelection",
     "ForecastBlock",
     "PriceGapError",
     "QuantError",
     "ReturnSummary",
     "SPLIT_ADJUSTED_BASIS",
+    "TypedOperand",
     "align_price_series",
     "build_calculation_claim",
     "build_deterministic_forecast",
@@ -56,6 +67,9 @@ __all__ = [
     "compute_yoy_growth",
     "evaluate_non_overlapping_blocks",
     "extract_trading_days",
+    "identify_operand",
+    "parse_unit",
     "require_finite_decimal",
     "require_positive_decimal",
+    "select_and_compute_ratios",
 ]

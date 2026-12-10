@@ -264,6 +264,7 @@ export function createInitialState() {
     activeRunStartedAt: null,
     activeRunEndedAt: null,
     evidenceList: [],
+    runClaims: [],
 
     // Market Shock child run & comparison
     shockParentRunId: null,
@@ -366,4 +367,147 @@ export function isRunActive(run) {
   if (!run) return false;
   const status = String(run.status || '').toLowerCase();
   return !TERMINAL_RUN_STATUSES.has(status);
+}
+
+/**
+ * Resolves a claim or calculation reference ID against run decisions and run_claims
+ * without ever falling back to an unrelated verified evidence record.
+ */
+export function resolveClaimReference(refId, { decisions = [], runClaims = [], run = null } = {}) {
+  const id = String(refId || '').trim();
+  if (!id) {
+    return { kind: 'unresolved', refId: id, reason: 'Empty reference identifier.' };
+  }
+
+  if (/^calc_/i.test(id)) {
+    const forecasts = Array.isArray(run?.forecasts) ? run.forecasts : run?.forecast ? [run.forecast] : [];
+    const matchedForecast = forecasts.find((f) => f && (f.calc_id === id || f.calculation_id === id || f.id === id)) || null;
+    return {
+      kind: 'calculation',
+      refId: id,
+      calculation: {
+        calc_id: id,
+        event: matchedForecast?.event || null,
+        p: matchedForecast?.p ?? null,
+        k: matchedForecast?.k ?? null,
+        n: matchedForecast?.n ?? null,
+        method_version: matchedForecast?.method_version || null,
+        quant_summary: run?.manifest?.quant_summary || null,
+      },
+    };
+  }
+
+  const decisionList = Array.isArray(decisions) ? decisions : [];
+  const claimList = Array.isArray(runClaims) ? runClaims : [];
+
+  const decision =
+    decisionList.find(
+      (d) =>
+        d &&
+        (d.evidence_id === id ||
+          d.claim_id === id ||
+          d.id === id ||
+          (Array.isArray(d.claim_ids) && d.claim_ids.includes(id))),
+    ) || null;
+
+  const claim = claimList.find((c) => c && (c.claim_id === id || c.id === id)) || null;
+
+  const resolvedEvidenceId =
+    decision?.evidence_id ||
+    (Array.isArray(decision?.evidence_ids) ? decision.evidence_ids[0] : null) ||
+    claim?.evidence_id ||
+    (Array.isArray(claim?.evidence_ids) ? claim.evidence_ids[0] : null) ||
+    null;
+
+  if (resolvedEvidenceId) {
+    return {
+      kind: 'evidence',
+      refId: id,
+      evidenceId: String(resolvedEvidenceId),
+      decision,
+      claim,
+    };
+  }
+
+  if (decision || claim) {
+    return {
+      kind: 'unresolved',
+      refId: id,
+      decision,
+      claim,
+      reason:
+        claim?.reason ||
+        decision?.reason ||
+        `Reference "${id}" has no linked source passage in this run.`,
+    };
+  }
+
+  return {
+    kind: 'unresolved',
+    refId: id,
+    reason: `No matching evidence record was found for reference "${id}".`,
+  };
+}
+
+/**
+ * Derives position weight from pos.market_value_paise / portfolio.nav_paise
+ * with an explicit zero-NAV guard.
+ */
+export function derivePositionWeight(pos, navPaise) {
+  if (!pos || typeof navPaise !== 'number' || !Number.isFinite(navPaise) || navPaise <= 0) {
+    return null;
+  }
+  const marketValue = pos.market_value_paise ?? pos.notional_paise;
+  if (typeof marketValue !== 'number' || !Number.isFinite(marketValue) || marketValue < 0) {
+    return null;
+  }
+  return marketValue / navPaise;
+}
+
+/**
+ * Formats submitted_evidence.scenario explicitly, never returning "[object Object]".
+ */
+export function formatSubmittedScenario(scenario) {
+  if (scenario === null || scenario === undefined || scenario === '') {
+    return null;
+  }
+  if (typeof scenario === 'string') {
+    return scenario.trim() || null;
+  }
+  if (typeof scenario === 'boolean') {
+    return scenario ? 'Hypothetical scenario' : null;
+  }
+  if (Array.isArray(scenario)) {
+    const parts = scenario.map((item) => formatSubmittedScenario(item)).filter(Boolean);
+    return parts.length ? parts.join(', ') : null;
+  }
+  if (typeof scenario === 'object') {
+    const preferred =
+      scenario.description ||
+      scenario.summary ||
+      scenario.name ||
+      scenario.label ||
+      scenario.title ||
+      scenario.scenario_name ||
+      scenario.type;
+    if (preferred && typeof preferred === 'string' && preferred.trim()) {
+      return preferred.trim();
+    }
+    const entries = Object.entries(scenario)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+    return entries.length ? entries.join(', ') : null;
+  }
+  return String(scenario);
+}
+
+/**
+ * Formats a policy fraction (e.g. 0.20 or "0.20") or percentage (e.g. 20) as "20%".
+ */
+export function formatPolicyPercentage(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  const pct = num <= 1 ? num * 100 : num;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(1))}%`;
 }

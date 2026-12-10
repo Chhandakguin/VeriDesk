@@ -130,6 +130,7 @@ pip install -r requirements.lock
 
 # 3. Configure environment variables (placeholders only; never commit .env)
 cp .env.example .env
+# Set DEMO_PASSCODE in .env (if left blank locally, the fallback passcode is promptwaves-demo)
 
 # 4. Start the local FastAPI server (single worker, same-origin UI at /)
 uvicorn backend.app.main:app --host 127.0.0.1 --port 8000

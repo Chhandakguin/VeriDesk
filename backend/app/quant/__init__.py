@@ -1,5 +1,13 @@
 """Deterministic quantitative intelligence package (TASK 008)."""
 
+from backend.app.quant.corporate_actions import (
+    CORPORATE_ACTION_METHOD_VERSION,
+    AdjustedPricePoint,
+    AmbiguousCorporateActionError,
+    CorporateActionEvent,
+    apply_backward_adjustments,
+    parse_corporate_action_events,
+)
 from backend.app.quant.forecast import (
     FORECAST_METHOD_VERSION,
     ForecastBlock,

@@ -202,7 +202,11 @@ def execute_research_run(
     register: SourceRightsRegister | None = None,
     policy: InstitutionalPolicy = InstitutionalPolicy(),
     adapter_override: ModelAdapter | None = None,
+    real_providers: Any = None,
+    deterministic_only: bool = False,
     fail_before_commit: bool = False,
+    shock_raw_text: str | None = None,
+    shock_source_hint: str | None = None,
 ) -> dict[str, Any]:
     """Execute the full end-to-end research pipeline and commit atomically."""
     as_of_dt = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=timezone.utc)
@@ -228,8 +232,27 @@ def execute_research_run(
             frozen = repo.get_replay_inputs(parent["run"].run_id, session_id=session_id)
         # 1. Ingesting
         _stage("compliance", "running", "started", "ingesting: loading authorized point-in-time sources")
+        if data_mode == "real":
+            from backend.app.orchestration.real_pipeline import execute_real_research_run
+            return execute_real_research_run(
+                repo=repo,
+                run_id=run_id,
+                session_id=session_id,
+                company_id=company_id,
+                as_of=as_of_dt,
+                model_mode=model_mode,
+                settings=settings,
+                register=register,
+                policy=policy,
+                adapter_override=adapter_override,
+                providers=real_providers,
+                deterministic_only=deterministic_only,
+                fail_before_commit=fail_before_commit,
+                shock_raw_text=shock_raw_text,
+                shock_source_hint=shock_source_hint,
+            )
         if data_mode != "fixture":
-            raise ValueError("Real-data adapters are disabled until source permissions are cleared.")
+            raise ValueError(f"Unsupported data_mode '{data_mode}'.")
         active_register.require_operations_permitted("fictional_fixture", ("retrieval",))
         active_register.require_operations_permitted("fictional_fixture", ("storage", "model_transfer", "derived_output"))
         if parent is not None:

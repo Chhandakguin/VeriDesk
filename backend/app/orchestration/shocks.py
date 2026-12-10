@@ -60,6 +60,12 @@ def compare_bundles(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, 
     event_matches = bool(pf and cf and all(pf[k] == cf[k] for k in event_keys))
     if not event_matches:
         reasons.append("forecast_event_contract_unavailable_or_different")
+    raw_replay_unavailable = (
+        cm.get("full_numerical_replay_available") is False
+        or cm.get("raw_replay_inputs_available") is False
+    )
+    if raw_replay_unavailable:
+        reasons.append("raw_replay_inputs_unavailable")
     hashes = {}
     for key in ("snapshot_hash", "feature_hash", "policy_hash", "portfolio_input_hash"):
         a, b = pm.get(key), cm.get(key)
@@ -71,9 +77,23 @@ def compare_bundles(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, 
     forecast_equal = pf == cf if pf and cf else None
     portfolio_equal = pp == cp if pp and cp else None
     stress_equal = pp["stress"] == cp["stress"] if pp and cp else None
-    invariant = (forecast_equal and portfolio_equal and stress_equal) if comparable and unchanged else None
+    invariant = (
+        (forecast_equal and portfolio_equal and stress_equal)
+        if comparable and unchanged and not raw_replay_unavailable
+        else None
+    )
     pc = {x["claim_id"] for x in parent.get("run_claims", []) if x["reason"] == "admitted_verified_fact"}
     cc = {x["claim_id"] for x in child.get("run_claims", []) if x["reason"] == "admitted_verified_fact"}
+    is_real_mode = pr.data_mode == "real" or cr.data_mode == "real"
+    real_assessment = cm.get("real_shock_assessment")
+    prob_delta_status = (
+        "undefined_abstained_forecast"
+        if pf and cf and (pf["p"] is None or cf["p"] is None)
+        else "defined"
+        if comparable
+        else "unavailable"
+    )
+
     def provenance(bundle):
         r = bundle["run"]
         m = bundle.get("manifest") or {}
@@ -81,26 +101,56 @@ def compare_bundles(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, 
                 "is_synthetic": m.get("is_synthetic"), "fixture_label": m.get("fixture_label"),
                 "as_of": m.get("reference_as_of"), "policy_version": m.get("policy_version"),
                 "usage": bundle.get("usage")}
+
+    limitations = (
+        list(real_assessment.get("limitations", []))
+        if isinstance(real_assessment, dict) and real_assessment.get("limitations")
+        else (
+            [
+                "Real-market ICICI Bank shock assessment: raw NSE price replay inputs are not retained (ephemeral-only rights), so full numerical replay invariance is unavailable.",
+                "RBI text is excluded from unpaid Gemini transfer; pattern inspection is defense in depth.",
+            ]
+            if is_real_mode
+            else [
+                "Fictional fixture replay; no external event authentication.",
+                "Pattern inspection is defense in depth, not universal injection immunity.",
+            ]
+        )
+    )
+
     return {
         "parent_id": pr.run_id, "child_id": cr.run_id, "child_status": cr.status,
         "mode": "controlled", "counterfactual": True,
-        "comparable": comparable, "reasons": reasons,
+        "comparable": comparable,
+        "full_numerical_replay_available": not raw_replay_unavailable,
+        "reasons": reasons,
         "provenance": {"parent": provenance(parent), "child": provenance(child)},
         "submitted_evidence": cm.get("shock_submission"),
-        "claim_changes": {"added": sorted(cc-pc), "removed": sorted(pc-cc)} if comparable else None,
+        "real_shock_assessment": real_assessment,
+        "claim_changes": {"added": sorted(cc - pc), "removed": sorted(pc - cc)} if comparable else {"added": sorted(cc - pc), "removed": sorted(pc - cc)} if raw_replay_unavailable else None,
         "hashes": hashes,
         "audit_manifest_hashes": {"parent": canonical_hash(pm, exclude_keys=frozenset()), "child": canonical_hash(cm, exclude_keys=frozenset())},
-        "forecast": {"parent": pf, "child": cf, "event_comparable": event_matches,
-                     "probability_delta": str(Decimal(cf["p"])-Decimal(pf["p"])) if comparable and pf["p"] is not None and cf["p"] is not None else None},
+        "forecast": {
+            "parent": pf,
+            "child": cf,
+            "event_comparable": event_matches,
+            "probability_delta": (
+                str(Decimal(cf["p"]) - Decimal(pf["p"]))
+                if comparable and pf is not None and cf is not None and pf["p"] is not None and cf["p"] is not None
+                else None
+            ),
+            "probability_delta_status": prob_delta_status,
+        },
         "portfolio": {"parent": pp, "child": cp,
-                      "cash_delta_paise": cp["cash_paise"]-pp["cash_paise"] if comparable else None,
-                      "nav_delta_paise": cp["nav_paise"]-pp["nav_paise"] if comparable else None,
+                      "cash_delta_paise": cp["cash_paise"] - pp["cash_paise"] if comparable else None,
+                      "nav_delta_paise": cp["nav_paise"] - pp["nav_paise"] if comparable else None,
                       "eligibility": {"parent": pm.get("risk_eligibility"), "child": cm.get("risk_eligibility")}},
         "stress": {"parent": pp["stress"] if pp else None, "child": cp["stress"] if cp else None,
-                   "worst_loss_delta_paise": cp["stress"]["worst_loss_paise"]-pp["stress"]["worst_loss_paise"] if comparable else None},
+                   "worst_loss_delta_paise": cp["stress"]["worst_loss_paise"] - pp["stress"]["worst_loss_paise"] if comparable else None},
         "thesis": {"parent": parent["thesis"].model_dump(mode="json") if parent["thesis"] else None,
                    "child": child["thesis"].model_dump(mode="json") if child["thesis"] else None,
-                   "judge_gate_disagreement": cm.get("judge_gate_disagreement"), "prose_invariance_required": False},
+                   "judge_gate_disagreement": cm.get("judge_gate_disagreement"), "prose_invariance_required": False,
+                   "ai_committee_reassessed": cm.get("ai_committee_reassessed")},
         "uncertainty": {"parent": [a.uncertainty for a in parent["arguments"]], "child": [a.uncertainty for a in child["arguments"]],
                         "child_errors": cm.get("committee_errors", []), "run_error": cr.error.model_dump(mode="json") if cr.error else None},
         "invariants": {"inputs_unchanged": unchanged if comparable else None, "forecast_equal": forecast_equal,
@@ -108,6 +158,5 @@ def compare_bundles(parent: dict[str, Any], child: dict[str, Any]) -> dict[str, 
                        "numerical_invariance_held": invariant,
                        "status": "passed" if invariant is True else "failed" if invariant is False else "not_applicable" if comparable else "unavailable"},
         "previous_committed_decision": {"run_id": pr.run_id, "portfolio": pp, "forecast": pf} if not comparable else None,
-        "limitations": ["Fictional fixture replay; no external event authentication.",
-                        "Pattern inspection is defense in depth, not universal injection immunity."],
+        "limitations": limitations,
     }

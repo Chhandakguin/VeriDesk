@@ -168,14 +168,20 @@ export function renderProvenanceNotice(state) {
     if (dataMode === 'fixture') {
       dataEl.textContent = 'Research based on fictional demonstration data.';
     } else if (dataMode === 'real') {
-      dataEl.textContent = 'Research based on rights-cleared market data.';
+      dataEl.textContent = 'Real Indian market research (ICICI Bank · NSE local-only, SEC EDGAR, RBI MS-01).';
     } else {
       dataEl.textContent = 'Educational research and paper simulation only.';
     }
   }
 
   if (modelEl) {
-    if (modelMode === 'mock') {
+    const ctxMode = run?.manifest?.research_context_mode;
+    if (ctxMode === 'deterministic_only') {
+      modelEl.textContent = 'AI analysis: Deterministic only (AI skipped).';
+    } else if (ctxMode === 'restricted_context_ai_research') {
+      const modeTag = modelMode === 'live' ? 'Live' : 'Simulated';
+      modelEl.textContent = `AI analysis: ${modeTag} · Restricted context (SEC filings only; NSE/RBI excluded).`;
+    } else if (modelMode === 'mock') {
       modelEl.textContent = 'AI analysis: Simulated.';
     } else if (modelMode === 'live') {
       modelEl.textContent = 'AI analysis: Live.';
@@ -350,8 +356,16 @@ export function renderOverviewSnapshot(state) {
     setText('snap-forecast', `${(Number(forecast.p) * 100).toFixed(1)}%`);
     setText('snap-forecast-sub', forecast.n != null ? `Sample k = ${forecast.k ?? '—'} / n = ${forecast.n}` : 'Deterministic estimate');
   } else {
-    setText('snap-forecast', 'Abstained');
-    setText('snap-forecast-sub', 'No probability committed');
+    const hist = run.manifest?.historical_estimate;
+    setText('snap-forecast', 'Forward unavailable');
+    setText(
+      'snap-forecast-sub',
+      hist && hist.n != null
+        ? hist.p != null
+          ? `Abstained · ${hist.status === 'provisional' ? 'Provisional hist. est.' : 'Historical est.'} ${hist.p_pct || hist.p} (k=${hist.k}/${hist.n})`
+          : `Abstained · Historical probability unavailable (k=${hist.k}/${hist.n}; min ${hist.min_required_windows || 12} windows)`
+        : 'No probability committed',
+    );
   }
 
   const items = Array.isArray(state.evidenceList) ? state.evidenceList : [];
@@ -532,14 +546,22 @@ export function renderReportTab(state) {
   setText('forecast-method', forecast.method_version || '—');
 
   if (isAbstained) {
-    setBadge('forecast-state-badge', 'Abstained', 'neutral');
-    setText('forecast-prob', '—');
-    setText('forecast-eligibility-note', 'No probability committed');
+    const hist = run.manifest?.historical_estimate;
+    setBadge('forecast-state-badge', 'Forward forecast unavailable', 'neutral');
+    setText('forecast-prob', 'Abstained');
+    setText(
+      'forecast-eligibility-note',
+      hist && hist.n != null
+        ? hist.p != null
+          ? `${hist.status === 'provisional' ? 'Provisional historical outperformance estimate (exchange calendar unverified; non-prospective)' : 'Historical outperformance estimate (non-prospective)'}: ${hist.p_pct || hist.p} (k=${hist.k}/n=${hist.n}, ${hist.sample_range || '—'})`
+          : `Historical probability unavailable: insufficient sample (k=${hist.k}/n=${hist.n}; minimum ${hist.min_required_windows || 12} non-overlapping windows required, ${hist.sample_range || '—'})`
+        : 'No forward probability committed',
+    );
     if (barFill) barFill.style.width = '0%';
     if (abstainBox) abstainBox.hidden = false;
     setText(
       'forecast-abstain-reason',
-      forecast.abstain_reason || 'Insufficient eligible historical evidence or calendar data.',
+      formatReasonCode(forecast.abstain_reason) || 'Insufficient eligible historical evidence or calendar data.',
     );
   } else {
     const pNum = Number(forecast.p);
@@ -1281,20 +1303,27 @@ export function renderMarketLabPage(state) {
   );
 
   const pDelta = cmp.forecast?.probability_delta ?? cmp.forecast_delta?.p_delta ?? cmp.p_delta;
+  const pDeltaStatus = cmp.forecast?.probability_delta_status;
   setText(
     'cmp-prob',
     !comparable
       ? 'Not comparable'
       : pDelta != null
         ? `${Number(pDelta) >= 0 ? '+' : ''}${(Number(pDelta) * 100).toFixed(2)} pp`
-        : 'Unavailable',
+        : pDeltaStatus === 'undefined_abstained_forecast'
+          ? 'Undefined (forecast abstained)'
+          : 'Unavailable',
   );
 
   const stressDelta =
     cmp.stress?.worst_loss_delta_paise ?? cmp.stress_delta?.worst_loss_delta_paise ?? cmp.worst_loss_delta_paise;
   setText('cmp-stress', !comparable ? 'Not comparable' : stressDelta != null ? formatPaise(stressDelta) : 'Unavailable');
 
+  const realShock = cmp.real_shock_assessment;
   const thesisNote =
+    (realShock?.analytical_summary
+      ? `${realShock.analytical_summary} [AI committee reassessed: ${realShock.ai_committee_reassessed ? 'Yes' : 'No — RBI text excluded from unpaid Gemini'}]`
+      : null) ||
     cmp.thesis?.child?.thesis_inference ||
     cmp.thesis_comparison?.summary ||
     (cmp.thesis?.judge_gate_disagreement ? 'Judge gate disagreement recorded' : null) ||

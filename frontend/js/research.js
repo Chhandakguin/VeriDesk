@@ -194,6 +194,9 @@ async function loadCompanies(silentAuthFail = false, expectedEpoch = sessionEpoc
     const res = await getCompanies(signal);
     if (expectedEpoch !== sessionEpoch || opId !== opIds.companies) return;
     state.sessionAuthenticated = true;
+    if (res && typeof res.data_mode === 'string') {
+      state.sessionMode = res.data_mode;
+    }
     state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
     if (!state.selectedCompanyId && state.companies.length > 0) {
       const first = state.companies[0];
@@ -283,7 +286,7 @@ async function triggerBaselineRun() {
   setActiveTab('overview');
 
   try {
-    const dataMode = state.readiness?.data_mode || state.sessionMode || 'fixture';
+    const dataMode = state.sessionMode || state.readiness?.data_mode || 'fixture';
     const sig = `${state.selectedCompanyId}:${dataMode}`;
     if (!pendingRunIdempotencyKey || pendingRunSignature !== sig) {
       pendingRunIdempotencyKey = createIdempotencyKey('run');

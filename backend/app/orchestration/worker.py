@@ -36,6 +36,10 @@ class QueuedJob:
     data_mode: DataMode
     model_mode: ModelMode
     adapter_override: ModelAdapter | None = None
+    real_providers: Any = None
+    deterministic_only: bool = False
+    shock_raw_text: str | None = None
+    shock_source_hint: str | None = None
 
 
 def recover_unfinished_runs(db_path: Path | str) -> int:
@@ -147,6 +151,10 @@ class BoundedRunWorker:
                     fixtures_dir=self.fixtures_dir,
                     register=self.register,
                     adapter_override=item.adapter_override,
+                    real_providers=item.real_providers,
+                    deterministic_only=item.deterministic_only,
+                    shock_raw_text=item.shock_raw_text,
+                    shock_source_hint=item.shock_source_hint,
                 )
             finally:
                 with self._lock:

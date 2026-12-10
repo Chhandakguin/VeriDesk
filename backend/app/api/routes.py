@@ -21,6 +21,10 @@ from pydantic import Field
 from backend.app.config import Settings
 from backend.app.education.brief import render_investor_brief
 from backend.app.compliance.shocks import inspect_shock
+from backend.app.orchestration.real_pipeline import (
+    SUPPORTED_REAL_COMPANIES,
+    get_supported_real_companies,
+)
 from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
 from backend.app.orchestration.worker import MAX_PENDING_RUNS, QueuedJob, QueueFullError
@@ -37,6 +41,7 @@ from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel, val
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ResearchRun
 from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
+from backend.app.sources.registry import SourceRightsRegister, get_default_register
 
 SESSION_COOKIE_NAME = "pw_session"
 DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
@@ -64,6 +69,7 @@ class CreateRunRequest(StrictModel):
     as_of: datetime | None = None
     data_mode: DataMode = "fixture"
     model_mode: ModelMode | None = None
+    deterministic_only: bool = False
 
 
 class CreateRunResponse(StrictModel):
@@ -277,8 +283,18 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         if not settings.gemini_model.strip():
             blockers.append("missing_gemini_model")
 
-    if settings.data_mode == "real":
-        blockers.append("real_market_data_rights_unverified")
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    real_mode_available = (
+        register.is_operation_permitted("nse_mcp_bhavcopy", "retrieval")
+        and register.is_operation_permitted("nse_mcp_bhavcopy", "derived_output")
+        and register.is_operation_permitted("nse_mcp_bhavcopy", "display_export")
+        and register.is_operation_permitted("sec_edgar", "retrieval")
+        and register.is_operation_permitted("sec_edgar", "storage")
+        and register.is_operation_permitted("sec_edgar", "derived_output")
+        and register.is_operation_permitted("sec_edgar", "display_export")
+    )
+    if settings.data_mode == "real" and not real_mode_available:
+        blockers.append("real_mode_rights_unavailable")
 
     ready = db_ok and not blockers
     if not ready:
@@ -289,6 +305,8 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         "ready": ready,
         "db_ok": db_ok,
         "data_mode": settings.data_mode,
+        "real_mode_available": real_mode_available,
+        "supported_real_companies": sorted(SUPPORTED_REAL_COMPANIES),
         "model_mode": settings.model_mode,
         "configured_model": settings.gemini_model or None,
         "queue_pending": state.worker.pending_count(),
@@ -316,8 +334,7 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
     if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
         raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
 
-    if payload.mode == "real":
-        raise _api_error(503, code="real_data_unavailable", message="Real market data adapters are not cleared for public demo.")
+    # Both "fixture" and rights-cleared "real" (ICICIBANK pilot) sessions are permitted.
 
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     raw_token = secrets.token_urlsafe(32)
@@ -345,6 +362,12 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
 def list_companies(request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
     """Return session-permitted company universe, sector, coverage, and freshness."""
     state = _get_state(request)
+    if session.get("mode") == "real":
+        return {
+            "session_id": session["session_id"],
+            "data_mode": "real",
+            "companies": get_supported_real_companies(),
+        }
     fixtures_dir: Path = state.fixtures_dir
     bundle = load_fixture_bundle(fixtures_dir)
     latest_date = max(b.session_date for b in bundle.prices.bars).isoformat()
@@ -399,31 +422,52 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     repo: ResearchRepository = state.repo
     session_id = session["session_id"]
 
-    if payload.data_mode == "real":
-        raise _api_error(503, code="real_data_unavailable", message="Real market data adapters are not cleared.")
+    if payload.data_mode == "real" and session.get("mode") != "real":
+        raise _api_error(
+            403,
+            code="session_mode_mismatch",
+            message="Real-market runs require an active real-mode session.",
+        )
 
     effective_model_mode: ModelMode = payload.model_mode or settings.model_mode
-    if effective_model_mode == "live":
+    if effective_model_mode == "live" and not payload.deterministic_only:
         if not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip():
             raise _api_error(503, code="live_model_unconfigured", message="Live Gemini model credentials or model ID missing.")
 
     company_id = payload.company_ids[0]
-    bundle = load_fixture_bundle(state.fixtures_dir)
-    if not any(c.company_id == company_id for c in bundle.companies.companies):
-        raise _api_error(404, code="unknown_company", message=f"Company '{company_id}' not found in permitted universe.")
-
-    default_as_of = max(b.available_at for b in bundle.prices.bars if b.instrument_id == company_id)
-    as_of_dt = payload.as_of or default_as_of
+    explicit_as_of = payload.as_of is not None
+    if payload.data_mode == "real":
+        if company_id not in SUPPORTED_REAL_COMPANIES:
+            raise _api_error(
+                404,
+                code="unsupported_real_company",
+                message=f"Company '{company_id}' is not enabled in the rights-cleared real-market pilot (ICICIBANK only).",
+            )
+        as_of_dt = payload.as_of or datetime.now(timezone.utc)
+    else:
+        bundle = load_fixture_bundle(state.fixtures_dir)
+        if not any(c.company_id == company_id for c in bundle.companies.companies):
+            raise _api_error(404, code="unknown_company", message=f"Company '{company_id}' not found in permitted universe.")
+        default_as_of = max(b.available_at for b in bundle.prices.bars if b.instrument_id == company_id)
+        as_of_dt = payload.as_of or default_as_of
     if as_of_dt.tzinfo is None:
         as_of_dt = as_of_dt.replace(tzinfo=timezone.utc)
 
-    # Check idempotency before rate/queue limits so retries of identical key return existing run cleanly
+    # P7 & P8: Hash normalized client request (payload.as_of, not wall-clock now(), plus deterministic_only)
+    normalized_client_as_of = (
+        payload.as_of.astimezone(timezone.utc).isoformat()
+        if payload.as_of is not None and payload.as_of.tzinfo is not None
+        else payload.as_of.replace(tzinfo=timezone.utc).isoformat()
+        if payload.as_of is not None
+        else None
+    )
     request_body_hash = canonical_hash(
         {
             "company_ids": payload.company_ids,
-            "as_of": as_of_dt.isoformat(),
+            "as_of": normalized_client_as_of,
             "data_mode": payload.data_mode,
             "model_mode": effective_model_mode,
+            "deterministic_only": payload.deterministic_only,
         }
     )
     with connect(state.db_path) as conn:
@@ -448,7 +492,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     if active_runs:
         raise _api_error(429, code="session_active_run_limit", message="Only one active run per session is permitted.", retryable=True)
 
-    if effective_model_mode == "live":
+    if effective_model_mode == "live" and not payload.deterministic_only:
         try:
             state.budget_gate.check_and_reserve_run(planned_calls=8, estimated_input_tokens=20_000)
         except BudgetExhaustedError as exc:
@@ -474,7 +518,18 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
         idempotency_key=idempotency_key.strip(),
     )
     try:
-        repo.create_run(run_model, manifest={"request_body_hash": request_body_hash, "pipeline_stage": "queued"})
+        repo.create_run(
+            run_model,
+            manifest={
+                "request_body_hash": request_body_hash,
+                "pipeline_stage": "queued",
+                "data_mode": payload.data_mode,
+                "is_synthetic": payload.data_mode != "real",
+                "fixture_label": "FICTIONAL_FIXTURE" if payload.data_mode != "real" else None,
+                "explicit_as_of": explicit_as_of,
+                "deterministic_only": payload.deterministic_only,
+            },
+        )
         state.worker.enqueue(
             QueuedJob(
                 run_id=run_id,
@@ -484,6 +539,8 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
                 data_mode=payload.data_mode,
                 model_mode=effective_model_mode,
                 adapter_override=getattr(state, "adapter_override", None),
+                real_providers=getattr(state, "real_providers", None),
+                deterministic_only=payload.deterministic_only,
             )
         )
     except IdempotencyConflictError as exc:
@@ -553,34 +610,58 @@ def create_shock(
             raise _api_error(429, code="session_active_run_limit", message="Only one active run per session is permitted.", retryable=True)
         if state.worker.pending_count() >= MAX_PENDING_RUNS:
             raise _api_error(429, code="queue_full", message="Research queue is full.", retryable=True)
-        if pr.model_mode == "live":
+        if pr.model_mode == "live" and pr.data_mode != "real":
             try:
                 state.budget_gate.check_and_reserve_run(planned_calls=8, estimated_input_tokens=20_000)
             except BudgetExhaustedError as exc:
                 raise _api_error(429, code=exc.code, message=exc.message, retryable=True) from exc
         child_id, shock_id = f"run_{uuid.uuid4().hex[:12]}", f"shock_{uuid.uuid4().hex[:12]}"
-        submission = inspect_shock(payload.text, payload.source_hint, FixtureBundle.model_validate(frozen["bundle"]), pr.company_ids[0])
-        # A repeated exact hash remains excluded even across successive child replays.
-        previous = (parent.get("manifest") or {}).get("shock_submission")
-        if previous and previous["content_hash"] == submission["content_hash"]:
-            submission["duplicate_of"] = (parent.get("manifest") or {}).get("shock_id")
-            submission["reasons"].append("duplicate_not_independent_corroboration")
+        if pr.data_mode == "real":
+            submission = {
+                "shock_id": shock_id,
+                "content_hash": canonical_hash({"text": payload.text, "source_hint": payload.source_hint}),
+                "item_hash": canonical_hash({"text": payload.text, "source_hint": payload.source_hint}),
+                "classification": "pending_verification",
+                "reasons": ["pending_real_source_verification"],
+            }
+            child_as_of = datetime.fromisoformat(f"{frozen['as_of']}T00:00:00+00:00") if len(str(frozen["as_of"])) == 10 else datetime.fromisoformat(str(frozen["as_of"]))
+            child_manifest = {
+                "request_body_hash": body_hash, "shock_id": shock_id,
+                "shock_submission": submission, "pipeline_stage": "queued",
+                "counterfactual": True, "reference_as_of": frozen["as_of"],
+                "data_mode": "real", "model_mode": pr.model_mode,
+                "is_synthetic": False, "fixture_label": None,
+            }
+        else:
+            submission = inspect_shock(payload.text, payload.source_hint, FixtureBundle.model_validate(frozen["bundle"]), pr.company_ids[0])
+            # A repeated exact hash remains excluded even across successive child replays.
+            previous = (parent.get("manifest") or {}).get("shock_submission")
+            if previous and previous.get("content_hash") == submission["content_hash"]:
+                submission["duplicate_of"] = (parent.get("manifest") or {}).get("shock_id")
+                submission["reasons"].append("duplicate_not_independent_corroboration")
+            child_as_of = datetime.fromisoformat(frozen["as_of"])
+            child_manifest = {
+                "request_body_hash": body_hash, "shock_id": shock_id,
+                "shock_submission": submission, "pipeline_stage": "queued",
+                "counterfactual": True, "reference_as_of": frozen["as_of"],
+                "data_mode": pr.data_mode, "model_mode": pr.model_mode,
+                "is_synthetic": True, "fixture_label": "FICTIONAL_FIXTURE",
+            }
         child = pr.model_copy(update={
             "run_id": child_id, "parent_id": run_id, "status": "queued", "stage": "queued",
             "created_at": datetime.now(timezone.utc), "completed_at": None, "error": None,
             "idempotency_key": idempotency_key,
             "snapshot_hash": "0" * 64, "feature_hash": "0" * 64, "portfolio_input_hash": "0" * 64,
         })
-        state.repo.create_run(child, manifest={"request_body_hash": body_hash, "shock_id": shock_id,
-                                              "shock_submission": submission, "pipeline_stage": "queued",
-                                              "counterfactual": True, "reference_as_of": frozen["as_of"],
-                                              "data_mode": pr.data_mode, "model_mode": pr.model_mode,
-                                              "is_synthetic": True, "fixture_label": "FICTIONAL_FIXTURE"})
+        state.repo.create_run(child, manifest=child_manifest)
         try:
             state.worker.enqueue(QueuedJob(
                 run_id=child_id, session_id=sid, company_id=pr.company_ids[0],
-                as_of=datetime.fromisoformat(frozen["as_of"]), data_mode=pr.data_mode, model_mode=pr.model_mode,
+                as_of=child_as_of, data_mode=pr.data_mode, model_mode=pr.model_mode,
                 adapter_override=getattr(state, "adapter_override", None),
+                real_providers=getattr(state, "real_providers", None),
+                shock_raw_text=payload.text if pr.data_mode == "real" else None,
+                shock_source_hint=payload.source_hint if pr.data_mode == "real" else None,
             ))
         except QueueFullError as exc:
             state.repo.update_run_stage(run_id=child_id, session_id=sid, stage="failed", status="failed",
@@ -604,7 +685,8 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
     """Return run status, stage events, manifest, arguments, thesis, forecasts, and portfolio."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
     run = bundle["run"]
-    manifest = bundle.get("manifest") or {}
+    raw_manifest = bundle.get("manifest") or {}
+    manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}
     stage_progress = {
         "queued": 5,
         "compliance": 20,
@@ -732,7 +814,8 @@ def export_run_bundle(
     """Return rights-filtered JSON audit export without raw model prompts or secrets."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
     run = bundle["run"]
-    manifest = bundle.get("manifest") or {}
+    raw_manifest = bundle.get("manifest") or {}
+    manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}
     return {
         "schema_version": "1.0",
         "exported_at": datetime.now(timezone.utc).isoformat(),
@@ -750,4 +833,6 @@ def export_run_bundle(
         "brief": render_investor_brief(bundle),
         "arguments": [a.model_dump(mode="json") for a in bundle["arguments"]],
         "evidence_decisions": manifest.get("evidence_decisions", []),
+        "raw_prices_redacted": True if run.data_mode == "real" else manifest.get("raw_prices_redacted", False),
+        "attributions": manifest.get("attributions", []),
     }

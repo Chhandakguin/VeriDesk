@@ -152,7 +152,25 @@ def _extract_validated_calc_summaries(manifest: dict[str, Any], forecast: Any) -
             f"(n={forecast.n} non-overlapping blocks)."
         )
     elif forecast is not None and forecast.status == "abstained":
-        parts.append("Quantitative forecast abstained (insufficient eligible blocks or alignment).")
+        hist = manifest.get("historical_estimate")
+        if isinstance(hist, dict) and hist.get("n") is not None:
+            if hist.get("p") is None:
+                parts.append(
+                    f"Historical outperformance probability unavailable (insufficient sample: "
+                    f"k={hist.get('k')}/n={hist.get('n')}; minimum {hist.get('min_required_windows', 12)} "
+                    f"non-overlapping windows required, sample {hist.get('sample_range', '—')}). "
+                    f"Forward forecast abstained ({forecast.abstain_reason or 'future calendar unverified'})."
+                )
+            else:
+                status_label = "Provisional historical outperformance estimate (exchange calendar unverified; non-prospective)" if hist.get("status") == "provisional" else "Historical outperformance estimate (non-prospective)"
+                parts.append(
+                    f"{status_label}: "
+                    f"k={hist.get('k')}/n={hist.get('n')} ({hist.get('p_pct', hist.get('p'))}, "
+                    f"sample {hist.get('sample_range', '—')}). "
+                    f"Forward forecast abstained ({forecast.abstain_reason or 'future calendar unverified'})."
+                )
+        else:
+            parts.append("Quantitative forecast abstained (insufficient eligible blocks or alignment).")
     return parts
 
 
@@ -215,6 +233,15 @@ def render_investor_brief(bundle: dict[str, Any]) -> dict[str, Any]:
     else:
         known_parts.append("No CRO interpretation was committed.")
         claim_refs = admitted_claim_ids
+    context_mode = manifest.get("research_context_mode")
+    if context_mode == "restricted_context_ai_research":
+        excluded = manifest.get("restricted_sources_excluded_from_ai") or []
+        known_parts.append(
+            f"AI research context: Restricted to rights-cleared filings/metadata only "
+            f"(excluded from AI transfer: {', '.join(excluded)})."
+        )
+    elif context_mode == "deterministic_only":
+        known_parts.append("AI research context: Deterministic quantitative analysis only (AI committee skipped).")
     what_is_known = " ".join(known_parts)
 
     # What remains uncertain
@@ -254,10 +281,17 @@ def render_investor_brief(bundle: dict[str, Any]) -> dict[str, Any]:
     if forecast is None:
         forecast_explanation = "No deterministic forecast was committed for this run."
     elif forecast.status == "abstained" or forecast.p is None:
+        hist = manifest.get("historical_estimate")
+        hist_note = (
+            f" Separate historical outperformance estimate (non-prospective): k={hist.get('k')} / n={hist.get('n')} "
+            f"({hist.get('p_pct', hist.get('p'))} over {hist.get('sample_range', '—')})."
+            if isinstance(hist, dict) and hist.get("n") is not None
+            else ""
+        )
         forecast_explanation = (
-            f"Forecast ABSTAINED for '{forecast.event}' (horizon: 20 trading sessions, basis: {forecast.basis}). "
+            f"Forward forecast unavailable (ABSTAINED) for '{forecast.event}' (horizon: 20 trading sessions, basis: {forecast.basis}). "
             f"Reason: {forecast.abstain_reason or 'Insufficient eligible historical blocks or calendar alignment.'} "
-            "No probability was committed."
+            f"No forward probability was committed.{hist_note}"
         )
     else:
         pct = (Decimal(forecast.p) * Decimal("100")).quantize(Decimal("0.1"))

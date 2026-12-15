@@ -510,7 +510,12 @@ textarea {
 
 .input:focus {
   border-color: var(--pure-white);
-  outline: none;
+}
+
+.input:focus-visible {
+  border-color: var(--pure-white);
+  outline: 2px solid var(--pure-white);
+  outline-offset: 2px;
 }
 
 .input:disabled {

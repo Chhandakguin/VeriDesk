@@ -418,7 +418,23 @@ def verify_and_prepare_run_replay(
             code="REPLAY_INTEGRITY_MISMATCH",
             message="Replay usage model_id does not match manifest.",
         )
-    if parent_usage.get("provider_id") and parent_usage.get("provider_id") != manifest_row["provider_id"]:
+    if parent_usage.get("provider_id") == "replay":
+        original_usage = parent_manifest.get("original_usage")
+        if (
+            parent_manifest.get("requested_mode") != "replay"
+            or parent_manifest.get("actual_mode") != "replay"
+            or parent_manifest.get("original_provider") != manifest_row["provider_id"]
+            or not isinstance(original_usage, dict)
+            or original_usage.get("provider_id") != manifest_row["provider_id"]
+            or (original_usage.get("model_id") and original_usage.get("model_id") != manifest_row["model_id"])
+            or (parent_manifest.get("original_model") and parent_manifest.get("original_model") != manifest_row["model_id"])
+        ):
+            raise ReplayIntegrityError(
+                status_code=409,
+                code="REPLAY_INTEGRITY_MISMATCH",
+                message="Chained replay provenance/original_usage metadata does not match manifest.",
+            )
+    elif parent_usage.get("provider_id") and parent_usage.get("provider_id") != manifest_row["provider_id"]:
         raise ReplayIntegrityError(
             status_code=409,
             code="REPLAY_INTEGRITY_MISMATCH",

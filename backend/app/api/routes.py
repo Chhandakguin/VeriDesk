@@ -73,7 +73,7 @@ from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
 from backend.app.sources.registry import (
     SourceRightsError,
     SourceRightsRegister,
-    get_default_register,
+    get_v2_public_register,
 )
 from backend.app.sources.sec_edgar import (
     ingest_edgar_snapshot,
@@ -505,7 +505,7 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         if not settings.gemini_model.strip():
             blockers.append("missing_gemini_model")
 
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
     real_mode_rights_ok = (
         register.is_operation_permitted("nse_mcp_bhavcopy", "retrieval")
         and register.is_operation_permitted("nse_mcp_bhavcopy", "derived_output")
@@ -838,7 +838,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
             message="allow_provider_fallback=true is only permitted when execution mode resolves to 'live'.",
         )
 
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
 
     if requested_mode == "replay":
         replay_run_id = payload.replay_run_id or ""
@@ -1222,7 +1222,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
 
 def _get_scoped_bundle(request: Request, run_id: str, session_id: str) -> dict[str, Any]:
     state = _get_state(request)
-    state.repo.purge_expired_or_revoked_evidence(getattr(state, "register", None) or get_default_register())
+    state.repo.purge_expired_or_revoked_evidence(getattr(state, "register", None) or get_v2_public_register())
     try:
         return state.repo.get_run_bundle(run_id, session_id=session_id)
     except (RecordNotFoundError, SessionIsolationError) as exc:
@@ -1251,7 +1251,7 @@ def _enforce_read_policy(
 ) -> SourceRightsRegister:
     """Enforce durable source lineage and current-policy read rights via repository boundary."""
     state = _get_state(request)
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
     run = bundle["run"]
     try:
         state.repo.enforce_run_rights(
@@ -1291,6 +1291,7 @@ def create_shock(
     sid = session["session_id"]
     with state.submission_lock:
         parent = _get_scoped_bundle(request, run_id, sid)
+        _enforce_read_policy(request, parent, operation="display")
         body_hash = canonical_hash({"parent_id": run_id, **payload.model_dump()}, exclude_keys=frozenset())
         with connect(state.db_path) as conn:
             existing = conn.execute("SELECT run_id, manifest_json FROM runs WHERE session_id = ? AND idempotency_key = ?",
@@ -1678,7 +1679,7 @@ def verify_claim(
     state = _get_state(request)
     settings: Settings = state.settings
     repo: ResearchRepository = state.repo
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
     session_id = session["session_id"]
 
     if payload.source_url is not None:
@@ -2189,7 +2190,7 @@ def get_claim_verification(
 ) -> dict[str, Any]:
     """Poll a session-scoped claim verification result under current source rights."""
     state = _get_state(request)
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
     state.repo.purge_expired_or_revoked_evidence(register)
     try:
         record = state.repo.get_claim_verification(verification_id, session_id=session["session_id"])
@@ -2235,10 +2236,14 @@ def _with_metric_aliases(metrics: dict[str, Any] | None) -> dict[str, Any] | Non
 
 
 @router.get("/filings")
-def list_verified_filings(request: Request) -> dict[str, Any]:
+def list_verified_filings(
+    request: Request,
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
     """Return rights-checked FY2026 EDGAR 20-F verified/unverified metrics for ICICI Bank & HDFC Bank."""
+    del session
     state = _get_state(request)
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
 
     for op in ("retrieval", "storage", "derived_output", "display"):
         try:
@@ -2354,7 +2359,7 @@ def get_fixture_calibration_and_backtest(
 ) -> dict[str, Any]:
     """Return walk-forward calibration & 100,000 INR cost-aware backtest strictly on synthetic fixtures."""
     state = _get_state(request)
-    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    register: SourceRightsRegister = getattr(state, "register", None) or get_v2_public_register()
 
     if session.get("mode") == "real":
         raise _api_error(

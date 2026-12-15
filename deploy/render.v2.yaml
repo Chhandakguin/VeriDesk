@@ -1,0 +1,66 @@
+# Isolated Render Blueprint for VeriDesk V2 (Zero-Cost Public Python Web Service)
+# Separate from V1 root render.yaml (service 'veridesk' is preserved untouched).
+# Do NOT commit secrets or wildcard ("*") TRUSTED_ORIGINS / TRUSTED_PROXIES values.
+
+services:
+  - type: web
+    name: veridesk-pitch-2026
+    runtime: python
+    plan: free
+    buildCommand: pip install --no-cache-dir -r requirements.lock
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers
+    healthCheckPath: /api/v1/readiness
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: DATABASE_PATH
+        value: /tmp/veridesk_v2.db
+      - key: ENVIRONMENT
+        value: production
+      - key: DATA_MODE
+        value: fixture
+      # Public-hosting source-rights & transfer gates: keep false until rights/ZDR/billing are confirmed.
+      - key: ALLOW_REAL_MODE
+        value: "false"
+      - key: ALLOW_GUEST_SESSIONS
+        value: "true"
+      - key: ALLOW_GUEST_REAL_MODE
+        value: "false"
+      - key: ENABLE_REAL_AI_TRANSFER
+        value: "false"
+      - key: ENABLE_URL_FETCH
+        value: "false"
+      - key: ENABLE_REAL_MARKET_DATA
+        value: "false"
+      # Keep MODEL_MODE=mock until owner provisions billing/ZDR/keys; to enable live synthetic AI,
+      # set MODEL_MODE=live, GEMINI_MODEL=gemini-3.5-flash-lite, GROQ_MODEL=openai/gpt-oss-20b,
+      # GEMINI_DESTINATION=gemini_paid (when paid billing is active), GROQ_DESTINATION=groq_zdr (when ZDR is active),
+      # and provision GEMINI_API_KEY / GROQ_API_KEY in the Render Dashboard.
+      - key: MODEL_MODE
+        value: mock
+      - key: SECURE_COOKIES
+        value: "true"
+      - key: DAILY_USD_CAP
+        value: "0"
+      - key: SESSION_RATE_LIMIT_PER_MINUTE
+        value: "10"
+      - key: MAX_ACTIVE_SESSIONS
+        value: "200"
+      # Set the following variables manually in the Render Dashboard (never commit values):
+      # V2_SESSION_SECRET must be a dedicated >=16-char secret distinct from V1 SESSION_SECRET.
+      - key: V2_SESSION_SECRET
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: DEMO_PASSCODE
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      # Exact JSON array of allowed HTTPS origins, e.g. ["https://veridesk-pitch-2026.onrender.com"] (never wildcard)
+      - key: TRUSTED_ORIGINS
+        sync: false
+      # Exact JSON array of trusted proxy CIDRs/IPs if terminating TLS upstream (never wildcard)
+      - key: TRUSTED_PROXIES
+        sync: false

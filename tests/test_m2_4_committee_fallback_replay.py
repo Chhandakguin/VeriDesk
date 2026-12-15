@@ -979,3 +979,311 @@ def test_deterministic_cro_risk_veto_and_m1_capture_hashes(tmp_path: Path) -> No
         assert done["thesis"]["status"] == "abstained"
         assert done["portfolio"]["positions"] == []
         assert done["portfolio"]["cash_paise"] == done["portfolio"]["nav_paise"]
+
+
+def _extract_prompt_json(text: str, start_marker: str, end_marker: str) -> Any:
+    start = text.index(start_marker) + len(start_marker)
+    end = text.index(end_marker, start)
+    return json.loads(text[start:end])
+
+
+def _extract_prompt_line(text: str, prefix: str) -> str:
+    start = text.index(prefix) + len(prefix)
+    end = text.index("\n", start)
+    return text[start:end].strip()
+
+
+def _offline_committee_reply_from_prompt(prompt: str, *, provider_tag: str) -> dict[str, Any]:
+    if prompt.startswith("TASK: First-round independent analysis ("):
+        role = prompt.split("TASK: First-round independent analysis (", 1)[1].split(").", 1)[0]
+        claims = _extract_prompt_json(prompt, "Allowed Claims:\n", "\n\nOUTPUT REQUIREMENTS:")
+        calc_ids = json.loads(_extract_prompt_line(prompt, "Allowed Calculation IDs: "))
+        claim_ids = [c["claim_id"] for c in claims]
+        return {
+            "argument_id": f"arg-{provider_tag.lower()}-{role}",
+            "role": role,
+            "phase": "initial",
+            "stance": "support" if role != "market" else "mixed",
+            "supporting_claim_ids": claim_ids[:1],
+            "opposing_claim_ids": claim_ids[1:2] if role == "market" and len(claim_ids) > 1 else [],
+            "calculation_ids": calc_ids[:1] if role == "quantitative" else [],
+            "inference": f"[{provider_tag}:{role}] Grounded FICT_IND_01 synthetic analysis.",
+            "uncertainty": ["Synthetic fixture sample window limited."],
+            "invalidation_conditions": ["Synthetic filing restatement."],
+            "status": "valid",
+        }
+    if prompt.startswith("TASK: Ring cross-examination challenge ("):
+        claims = _extract_prompt_json(prompt, "Allowed Claims:\n", "\n\nTarget Argument to Challenge:")
+        target = _extract_prompt_json(prompt, "Target Argument to Challenge:\n", "\n\nOUTPUT REQUIREMENTS:")
+        req_prefix = "Set challenger_role='"
+        r_start = prompt.index(req_prefix) + len(req_prefix)
+        ch_role = prompt[r_start : prompt.index("'", r_start)]
+        claim_ids = [c["claim_id"] for c in claims]
+        tgt_claims = list(target.get("supporting_claim_ids") or []) or claim_ids[:1]
+        return {
+            "challenge_id": f"chg-{provider_tag.lower()}-{ch_role}",
+            "challenger_role": ch_role,
+            "target_argument_id": target["argument_id"],
+            "challenged_claim_ids": tgt_claims[:1],
+            "objection": f"[{provider_tag}:{ch_role}] Challenges completeness of {target['argument_id']}.",
+            "supporting_claim_ids": claim_ids[:1],
+            "response_to_objection_or_revision": f"[{provider_tag}:{ch_role}] Bounded cross-examination position.",
+            "unresolved_issue": "Residual synthetic concentration risk remains open.",
+        }
+    if prompt.startswith("TASK: Chief Research Officer adjudication."):
+        run_id = _extract_prompt_line(prompt, "Run ID: ")
+        allowed_claim_ids = json.loads(_extract_prompt_line(prompt, "Allowed Claim IDs: "))
+        fc_marker = "Allowed Forecast IDs (ONLY these IDs are valid for selected_forecast_id): "
+        allowed_fc_ids = json.loads(_extract_prompt_line(prompt, fc_marker))
+        challenges = _extract_prompt_json(prompt, "Validated Ring Challenges:\n", "\n\nOUTPUT REQUIREMENTS:")
+        return {
+            "run_id": run_id,
+            "conflict_resolutions": ["Resolved analyst debate on FICT_IND_01."],
+            "addressed_challenge_ids": [c["challenge_id"] for c in challenges],
+            "remaining_disagreement": ["Residual synthetic sample variance."],
+            "thesis_inference": f"[{provider_tag}:cro] Grounded synthetic adjudication on FICT_IND_01.",
+            "accepted_claim_ids": allowed_claim_ids[:2] or allowed_claim_ids,
+            "selected_forecast_id": allowed_fc_ids[0] if allowed_fc_ids else None,
+            "abstain_reason": None if allowed_fc_ids else "No committed forecast ID available.",
+            "status": "valid" if allowed_fc_ids else "abstained",
+        }
+    raise AssertionError(f"Unexpected committee prompt: {prompt[:80]}")
+
+
+def test_chained_replay_of_replay_and_tamper_on_replay1_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zero-network 7+1 committee capture + run -> replay_1 -> replay_2 -> replay_3 + tamper-on-replay1 409."""
+    import socket
+    from google import genai
+    from google.genai import types
+
+    counts = {"gemini": 0, "groq": 0}
+
+    def gemini_http_handler(request: httpx.Request) -> httpx.Response:
+        counts["gemini"] += 1
+        if counts["gemini"] == 4:
+            return httpx.Response(
+                503,
+                json={"error": {"code": 503, "message": "Simulated Gemini 503", "status": "UNAVAILABLE"}},
+            )
+        body = json.loads(request.content.decode("utf-8"))
+        prompt_text = body["contents"][0]["parts"][0]["text"]
+        reply = _offline_committee_reply_from_prompt(prompt_text, provider_tag="GEMINI")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"parts": [{"text": json.dumps(reply)}], "role": "model"},
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 240,
+                    "candidatesTokenCount": 85,
+                    "totalTokenCount": 325,
+                },
+                "modelVersion": "gemini-3.5-flash-lite",
+            },
+        )
+
+    def groq_http_handler(request: httpx.Request) -> httpx.Response:
+        counts["groq"] += 1
+        body = json.loads(request.content.decode("utf-8"))
+        prompt_text = body["messages"][-1]["content"]
+        reply = _offline_committee_reply_from_prompt(prompt_text, provider_tag="GROQ")
+        return httpx.Response(
+            200,
+            json={
+                "model": DEFAULT_GROQ_MODEL,
+                "choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 260, "completion_tokens": 95, "total_tokens": 355},
+            },
+        )
+
+    db_path = tmp_path / "chained_replay.db"
+    settings = Settings(
+        _env_file=None,
+        data_mode="fixture",
+        model_mode="live",
+        gemini_api_key="test-gemini-placeholder",
+        gemini_model="gemini-3.5-flash-lite",
+        groq_api_key="test-groq-placeholder",
+        groq_model=DEFAULT_GROQ_MODEL,
+        database_path=str(db_path),
+        demo_passcode="m3-secret-passcode",
+        v2_session_secret="v2-m3-super-secret-0123456789abcdef",
+    )
+    gemini_client = genai.Client(
+        api_key="test-gemini-placeholder",
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1),
+            httpx_client=httpx.Client(transport=httpx.MockTransport(gemini_http_handler)),
+        ),
+    )
+    app = create_app(
+        settings=settings,
+        db_path=db_path,
+        fixtures_dir=_FIXTURES_DIR,
+        migrations_dir=_MIGRATIONS_DIR,
+        adapter_override=GeminiModelAdapter(settings=settings, client=gemini_client),
+        fallback_adapter_override=GroqModelAdapter(
+            settings=settings,
+            client=httpx.Client(transport=httpx.MockTransport(groq_http_handler)),
+        ),
+    )
+
+    with TestClient(app) as client_a:
+        assert client_a.post("/api/v1/sessions", json={"guest": True, "mode": "fixture"}).status_code == 201
+        r_live = client_a.post(
+            "/api/v1/runs",
+            headers={"Idempotency-Key": "idem-m3-live-capture"},
+            json={
+                "company_ids": ["FICT_IND_01"],
+                "data_mode": "fixture",
+                "requested_execution_mode": "live",
+                "allow_provider_fallback": True,
+            },
+        )
+        assert r_live.status_code == 202
+        live_run_id = r_live.json()["run_id"]
+        live_body = _poll_terminal(client_a, live_run_id)
+        assert live_body["status"] == "completed"
+        assert live_body["provenance"]["mixed_provider_execution"] is True
+        assert len(live_body["provenance"]["calls"]) == 8
+        assert counts == {"gemini": 7, "groq": 1}
+
+        with connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replay_manifests WHERE replay_id = ? AND record_kind = 'run';",
+                (live_run_id,),
+            ).fetchone()[0] == 1
+            assert conn.execute(
+                "SELECT COUNT(*) FROM replay_inputs WHERE run_id = ?;",
+                (live_run_id,),
+            ).fetchone()[0] == 1
+
+        # Block all runtime socket & httpx transport paths during chained replays.
+        blocked_attempts: list[str] = []
+
+        def _forbid_network(label: str):
+            def _raiser(*args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                blocked_attempts.append(label)
+                raise AssertionError(f"Unexpected network attempt during replay: {label}")
+
+            return _raiser
+
+        monkeypatch.setattr(socket, "create_connection", _forbid_network("socket.create_connection"))
+        monkeypatch.setattr(httpx.Client, "send", _forbid_network("httpx.Client.send"))
+        monkeypatch.setattr(httpx.AsyncClient, "send", _forbid_network("httpx.AsyncClient.send"))
+        monkeypatch.setattr(httpx.Client, "stream", _forbid_network("httpx.Client.stream"))
+
+        chain_ids = [live_run_id]
+        chain_bodies = [live_body]
+        for step in (1, 2, 3):
+            r_rep = client_a.post(
+                "/api/v1/runs",
+                headers={"Idempotency-Key": f"idem-m3-chain-{step}"},
+                json={
+                    "company_ids": ["FICT_IND_01"],
+                    "data_mode": "fixture",
+                    "requested_execution_mode": "replay",
+                    "replay_run_id": chain_ids[-1],
+                },
+            )
+            assert r_rep.status_code == 202, r_rep.text
+            rep_id = r_rep.json()["run_id"]
+            rep_body = client_a.get(f"/api/v1/runs/{rep_id}").json()
+            assert rep_body["status"] == "completed"
+            assert rep_body["requested_mode"] == "replay"
+            assert rep_body["actual_mode"] == "replay"
+            assert rep_body["original_provider"] == "gemini"
+            assert rep_body["original_model"] == "gemini-3.5-flash-lite"
+            assert rep_body["original_executed_at"]
+            assert rep_body["original_usage"] == live_body["usage"]
+            assert rep_body["provenance"] == {"mixed_provider_execution": False, "calls": []}
+            assert rep_body["current_usage"]["input_tokens"] == 0
+            assert rep_body["current_usage"]["output_tokens"] == 0
+            assert rep_body["current_usage"]["total_tokens"] == 0
+            assert rep_body["current_usage"]["calls_dispatched"] == 0
+            assert rep_body["manifest"]["allowed_calc_ids"] == live_body["manifest"]["allowed_calc_ids"]
+            assert rep_body["thesis"]["thesis_inference"] == live_body["thesis"]["thesis_inference"]
+            assert [a["inference"] for a in rep_body["arguments"]] == [a["inference"] for a in live_body["arguments"]]
+            assert [f["p"] for f in rep_body["forecasts"]] == [f["p"] for f in live_body["forecasts"]]
+            chain_ids.append(rep_id)
+            chain_bodies.append(rep_body)
+
+        assert counts == {"gemini": 7, "groq": 1}
+        assert blocked_attempts == []
+
+        replay_1_id = chain_ids[1]
+
+        # Cross-session isolation on replay_1 -> 404 REPLAY_NOT_FOUND
+        with TestClient(app) as client_b:
+            assert client_b.post("/api/v1/sessions", json={"guest": True, "mode": "fixture"}).status_code == 201
+            r_cross = client_b.post(
+                "/api/v1/runs",
+                headers={"Idempotency-Key": "idem-m3-cross-rep1"},
+                json={
+                    "company_ids": ["FICT_IND_01"],
+                    "data_mode": "fixture",
+                    "requested_execution_mode": "replay",
+                    "replay_run_id": replay_1_id,
+                },
+            )
+            assert r_cross.status_code == 404
+            assert r_cross.json()["detail"]["code"] == "REPLAY_NOT_FOUND"
+
+        # Tampering replay_1 manifest original_provider in runs.manifest_json -> 409 REPLAY_INTEGRITY_MISMATCH
+        with connect(db_path) as conn:
+            orig_manifest_json = conn.execute(
+                "SELECT manifest_json FROM runs WHERE run_id = ?;",
+                (replay_1_id,),
+            ).fetchone()["manifest_json"]
+            tampered_manifest = json.loads(orig_manifest_json)
+            tampered_manifest["original_provider"] = "tampered_provider"
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE runs SET manifest_json = ? WHERE run_id = ?;",
+                    (json.dumps(tampered_manifest), replay_1_id),
+                )
+
+        r_tamper_meta = client_a.post(
+            "/api/v1/runs",
+            headers={"Idempotency-Key": "idem-m3-tamper-rep1-meta"},
+            json={
+                "company_ids": ["FICT_IND_01"],
+                "data_mode": "fixture",
+                "requested_execution_mode": "replay",
+                "replay_run_id": replay_1_id,
+            },
+        )
+        assert r_tamper_meta.status_code == 409
+        assert r_tamper_meta.json()["detail"]["code"] == "REPLAY_INTEGRITY_MISMATCH"
+
+        # Restore runs.manifest_json, then tamper replay_1 replay_manifests.output_hash -> 409 REPLAY_INTEGRITY_MISMATCH
+        with connect(db_path) as conn, transaction(conn):
+            conn.execute(
+                "UPDATE runs SET manifest_json = ? WHERE run_id = ?;",
+                (orig_manifest_json, replay_1_id),
+            )
+            conn.execute(
+                "UPDATE replay_manifests SET output_hash = ? WHERE replay_id = ?;",
+                ("e" * 64, replay_1_id),
+            )
+
+        r_tamper_hash = client_a.post(
+            "/api/v1/runs",
+            headers={"Idempotency-Key": "idem-m3-tamper-rep1-hash"},
+            json={
+                "company_ids": ["FICT_IND_01"],
+                "data_mode": "fixture",
+                "requested_execution_mode": "replay",
+                "replay_run_id": replay_1_id,
+            },
+        )
+        assert r_tamper_hash.status_code == 409
+        assert r_tamper_hash.json()["detail"]["code"] == "REPLAY_INTEGRITY_MISMATCH"

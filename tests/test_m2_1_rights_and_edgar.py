@@ -641,6 +641,8 @@ def test_zero_runtime_sec_requests_and_raw_row_tampering(tmp_path: Path, monkeyp
         raise AssertionError("Runtime SEC network request attempted")
 
     monkeypatch.setattr(httpx.Client, "get", _forbid_network)
+    monkeypatch.setattr(httpx.Client, "send", _forbid_network)
+    monkeypatch.setattr(httpx.Client, "stream", _forbid_network)
     icici = ingest_edgar_snapshot("ICICIBANK", register=strict_reg)
     hdfc = ingest_edgar_snapshot("HDFCBANK", register=strict_reg)
     assert len(icici.facts) == 8
@@ -741,3 +743,472 @@ def test_shared_facts_referenced_across_runs(tmp_path: Path) -> None:
         assert conn.execute("SELECT COUNT(*) FROM claims WHERE claim_id = ?;", (claim.claim_id,)).fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM run_claims WHERE claim_id = ?;", (claim.claim_id,)).fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM run_sources WHERE source_id = 'sec_edgar';").fetchone()[0] == 2
+
+
+def test_shock_child_cascade_purge_preserves_unrelated_runs(tmp_path: Path) -> None:
+    """Revoking or expiring a parent run's source cascades deletion to descendant shock child runs."""
+    with _setup_client(tmp_path) as client:
+        parent_id = _create_fixture_run(client, idem="idem-parent-shock-cascade")
+        shock_res = client.post(
+            f"/api/v1/runs/{parent_id}/shocks",
+            headers={"Idempotency-Key": "idem-child-shock-cascade"},
+            json={"text": "Unverified rumor about supplier concentration.", "source_hint": "blog", "mode": "controlled"},
+        )
+        assert shock_res.status_code == 202
+        child_id = shock_res.json()["run_id"]
+        for _ in range(80):
+            poll = client.get(f"/api/v1/runs/{child_id}")
+            if poll.status_code == 200 and poll.json()["status"] in ("completed", "partial", "failed"):
+                assert poll.json()["status"] == "completed"
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Shock child run did not complete in time")
+
+        with connect(client.app.state.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM shocks WHERE parent_run_id = ? AND child_run_id = ?;", (parent_id, child_id)).fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM runs WHERE run_id IN (?, ?);", (parent_id, child_id)).fetchone()[0] == 2
+
+        # Revoke fictional_fixture storage -> purge removes parent AND descendant shock child
+        client.app.state.register = _register_with_fixture_perms(storage="denied")
+        stats = client.app.state.repo.purge_expired_or_revoked_evidence(client.app.state.register)
+        assert stats["deleted_runs"] == 2
+        assert client.get(f"/api/v1/runs/{parent_id}").status_code == 404
+        assert client.get(f"/api/v1/runs/{child_id}").status_code == 404
+        with connect(client.app.state.db_path) as conn:
+            for tbl in ("runs", "shocks", "replay_inputs", "replay_manifests", "arguments", "theses", "forecasts", "portfolios"):
+                assert conn.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0] == 0
+
+    # Also verify targeted cascade purge leaves unrelated runs intact when a short-TTL parent expires
+    base = get_default_register()
+    reg = SourceRightsRegister(
+        list(base.list_sources())
+        + [
+            SourceRightsEntry(
+                source_id="short_ttl_cascade",
+                provider="Short TTL Cascade",
+                storage_ttl_seconds=60,
+                permissions=SourcePermissions(
+                    retrieval="allowed",
+                    storage="allowed",
+                    excerpts="allowed",
+                    derived_output="allowed",
+                    display="allowed",
+                    export="allowed",
+                ),
+            )
+        ]
+    )
+    with _setup_client(tmp_path / "targeted", register=reg) as client2:
+        unrelated_id = _create_fixture_run(client2, idem="idem-unrelated-shock-keep")
+        with connect(client2.app.state.db_path) as conn:
+            sess_id = str(conn.execute("SELECT session_id FROM runs WHERE run_id = ?;", (unrelated_id,)).fetchone()["session_id"])
+
+        now = datetime.now(timezone.utc)
+        repo = client2.app.state.repo
+        repo.upsert_source(
+            source_id="short_ttl_cascade",
+            provider="Short TTL Cascade",
+            terms_version="v1",
+            rights={},
+            health="ok",
+            checked_at=now,
+        )
+        from backend.app.schemas.runs import ResearchRun
+
+        for rid, parent_ref, idem in (
+            ("run_ttl_parent", None, "idem-ttl-parent"),
+            ("run_ttl_child", "run_ttl_parent", "idem-ttl-child"),
+        ):
+            repo.create_run(
+                ResearchRun(
+                    run_id=rid,
+                    parent_id=parent_ref,
+                    session_id=sess_id,
+                    company_ids=["FICT_IND_01"],
+                    as_of=now.date(),
+                    data_mode="fixture",
+                    model_mode="mock",
+                    status="queued",
+                    stage="queued",
+                    model_id="mock",
+                    prompt_version="v1",
+                    policy_hash="a" * 64,
+                    snapshot_hash="b" * 64,
+                    feature_hash="c" * 64,
+                    portfolio_input_hash="d" * 64,
+                    created_at=now,
+                    idempotency_key=idem,
+                )
+            )
+            with connect(client2.app.state.db_path) as conn, transaction(conn):
+                conn.execute(
+                    "INSERT OR IGNORE INTO run_sources (run_id, source_id) VALUES (?, ?);",
+                    (rid, "short_ttl_cascade" if parent_ref is None else "fictional_fixture"),
+                )
+        with connect(client2.app.state.db_path) as conn, transaction(conn):
+            conn.execute(
+                "INSERT INTO shocks (shock_id, session_id, parent_run_id, child_run_id, item_hash, permitted_payload, source_hint, verification_attempts_json, classification, diff_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                ("shk_ttl_1", sess_id, "run_ttl_parent", "run_ttl_child", "e" * 64, "withheld", None, "[]", "unverified", '{"mode":"controlled","comparable":true}'),
+            )
+
+        res_purge = repo.purge_expired_or_revoked_evidence(
+            SourceRightsRegister(
+                [
+                    e.model_copy(update={"permissions": e.permissions.model_copy(update={"storage": "denied"})})
+                    if e.source_id == "short_ttl_cascade"
+                    else e
+                    for e in reg.list_sources()
+                ]
+            )
+        )
+        assert res_purge["deleted_runs"] == 2
+        assert client2.get("/api/v1/runs/run_ttl_parent").status_code == 404
+        assert client2.get("/api/v1/runs/run_ttl_child").status_code == 404
+        assert client2.get(f"/api/v1/runs/{unrelated_id}").status_code == 200
+
+
+def test_shared_claim_and_evidence_preserved_when_one_run_revoked(tmp_path: Path) -> None:
+    """Purging one run backed by a revoked source preserves shared claims/evidence still used by another valid run."""
+    db_path = tmp_path / "shared_preserve.db"
+    run_migrations(db_path, _MIGRATIONS_DIR)
+    base_reg = get_v2_public_register()
+    reg = SourceRightsRegister(
+        list(base_reg.list_sources())
+        + [
+            SourceRightsEntry(
+                source_id="ephemeral_extra_src",
+                provider="Ephemeral Extra Source",
+                storage_ttl_seconds=300,
+                permissions=SourcePermissions(
+                    retrieval="allowed",
+                    storage="allowed",
+                    excerpts="allowed",
+                    derived_output="allowed",
+                    display="allowed",
+                    export="allowed",
+                ),
+            )
+        ]
+    )
+    repo = ResearchRepository(db_path, register=reg)
+    icici = ingest_edgar_snapshot("ICICIBANK", register=reg)
+    now = datetime.now(timezone.utc)
+    repo.upsert_source(source_id="sec_edgar", provider="U.S. SEC EDGAR", terms_version="2026-11-20", rights={}, health="ok", checked_at=now)
+    repo.upsert_source(source_id="ephemeral_extra_src", provider="Ephemeral Extra", terms_version="v1", rights={}, health="ok", checked_at=now)
+
+    shared_ev = icici.evidence_records[0]
+    shared_claim = icici.claims[0]
+    repo.save_evidence(shared_ev, register=reg)
+    repo.save_claim(shared_claim, evidence_ids=[shared_ev.evidence_id])
+
+    extra_ev = EvidenceRecord(
+        evidence_id="ev_ephemeral_only",
+        source_id="ephemeral_extra_src",
+        canonical_locator="fixture://ephemeral/1",
+        passage_locator="p1",
+        permitted_excerpt="temporary note",
+        origin_cluster="c_eph",
+        content_hash="f" * 64,
+        observed_at=now,
+        available_at=now,
+        retrieved_at=now,
+        rights_version="v1",
+        status="verified",
+        reason="test",
+        flags=EvidenceFlags(authentic=True, supported=True, relevant=True, injection_detected=False, rights_storage="allowed"),
+    )
+    repo.save_evidence(extra_ev, register=reg)
+
+    with connect(db_path) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO sessions (session_id, mode, auth_token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?);",
+            ("sess_share", "fixture", "hash_share", now.isoformat(), (now + timedelta(hours=1)).isoformat()),
+        )
+
+    from backend.app.schemas.runs import ResearchRun
+
+    for rid, idem in (("run_keep_shared", "idem-keep-sh"), ("run_purge_shared", "idem-purge-sh")):
+        repo.create_run(
+            ResearchRun(
+                run_id=rid,
+                session_id="sess_share",
+                company_ids=["ICICIBANK"],
+                as_of=now.date(),
+                data_mode="fixture",
+                model_mode="mock",
+                status="queued",
+                stage="queued",
+                model_id="mock",
+                prompt_version="v1",
+                policy_hash="a" * 64,
+                snapshot_hash="b" * 64,
+                feature_hash="c" * 64,
+                portfolio_input_hash="d" * 64,
+                created_at=now,
+                idempotency_key=idem,
+            )
+        )
+        repo.commit_validated_bundle(
+            session_id="sess_share",
+            run_id=rid,
+            terminal_status="completed",
+            completed_at=now,
+            run_claims=[{"claim_id": shared_claim.claim_id, "admission_status": "admitted", "reason": "verified_sec_fact"}],
+        )
+    with connect(db_path) as conn, transaction(conn):
+        conn.execute("INSERT OR IGNORE INTO run_sources (run_id, source_id) VALUES (?, ?);", ("run_keep_shared", "sec_edgar"))
+        conn.execute("INSERT OR IGNORE INTO run_sources (run_id, source_id) VALUES (?, ?);", ("run_purge_shared", "sec_edgar"))
+        conn.execute("INSERT OR IGNORE INTO run_sources (run_id, source_id) VALUES (?, ?);", ("run_purge_shared", "ephemeral_extra_src"))
+
+    # Revoke ONLY ephemeral_extra_src -> run_purge_shared & extra_ev deleted; run_keep_shared, shared_ev, shared_claim preserved
+    revoked_reg = SourceRightsRegister(
+        [
+            e.model_copy(update={"permissions": e.permissions.model_copy(update={"storage": "denied"})})
+            if e.source_id == "ephemeral_extra_src"
+            else e
+            for e in reg.list_sources()
+        ]
+    )
+    purge_stats = repo.purge_expired_or_revoked_evidence(revoked_reg)
+    assert purge_stats["deleted_runs"] == 1
+    assert purge_stats["deleted_evidence"] == 1
+
+    kept = repo.get_run_bundle("run_keep_shared", session_id="sess_share")
+    assert kept["run"].run_id == "run_keep_shared"
+    from backend.app.records.repository import RecordNotFoundError
+
+    with pytest.raises(RecordNotFoundError):
+        repo.get_run("run_purge_shared", session_id="sess_share")
+
+    with connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM evidence WHERE evidence_id = ?;", (shared_ev.evidence_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM evidence WHERE evidence_id = ?;", (extra_ev.evidence_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM claims WHERE claim_id = ?;", (shared_claim.claim_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM run_claims WHERE claim_id = ?;", (shared_claim.claim_id,)).fetchone()[0] == 1
+
+
+def test_active_job_ai_dispatch_denial_when_rights_revoked_mid_run(tmp_path: Path) -> None:
+    """Revoking sec_edgar model_transfer before committee dispatch clears allowed_for_ai and yields 0 AI calls."""
+    from backend.app.orchestration.real_pipeline import RealDataProviders, execute_real_research_run
+    from backend.app.policy import InstitutionalPolicy
+    from backend.app.records.hashing import canonical_hash
+    from backend.app.schemas.runs import ResearchRun
+    from backend.app.sources.gdelt import GdeltNarrativeSummary
+    from backend.app.sources.import_csv import ImportedPriceBar
+    from backend.app.sources.nse_mcp import NseHistoryBundle, SPLIT_ADJUSTED_BASIS
+    from backend.app.sources.sec_edgar import SecFilingExtraction
+
+    base = get_default_register()
+    initial_entries = []
+    for entry in base.list_sources():
+        if entry.source_id == "sec_edgar":
+            initial_entries.append(
+                entry.model_copy(update={"permissions": entry.permissions.model_copy(update={"model_transfer": "allowed"})})
+            )
+        else:
+            initial_entries.append(entry)
+    initial_reg = SourceRightsRegister(initial_entries)
+    revoked_reg = SourceRightsRegister(
+        [
+            e.model_copy(update={"permissions": e.permissions.model_copy(update={"model_transfer": "denied"})})
+            if e.source_id == "sec_edgar"
+            else e
+            for e in initial_reg.list_sources()
+        ]
+    )
+    reg_box = {"current": initial_reg}
+
+    db_path = tmp_path / "mid_run_revoke.db"
+    run_migrations(db_path, _MIGRATIONS_DIR)
+    repo = ResearchRepository(db_path, register=initial_reg, register_provider=lambda: reg_box["current"])
+    now = datetime(2026, 7, 25, 12, 0, tzinfo=timezone.utc)
+    with connect(db_path) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO sessions (session_id, mode, auth_token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?);",
+            ("sess_mid_revoke", "real", "hash_mid", now.isoformat(), (now + timedelta(hours=1)).isoformat()),
+        )
+
+    repo.create_run(
+        ResearchRun(
+            run_id="run_mid_revoke",
+            session_id="sess_mid_revoke",
+            company_ids=["ICICIBANK"],
+            as_of=now.date(),
+            data_mode="real",
+            model_mode="live",
+            status="queued",
+            stage="queued",
+            model_id="gemini-3.5-flash-lite",
+            prompt_version="v1",
+            policy_hash=InstitutionalPolicy().policy_hash,
+            snapshot_hash="0" * 64,
+            feature_hash="0" * 64,
+            portfolio_input_hash="0" * 64,
+            created_at=now,
+            idempotency_key="idem-mid-revoke",
+        ),
+        manifest={"data_mode": "real", "requested_mode": "live", "explicit_as_of": True},
+    )
+
+    # Deterministic offline providers
+    eq_bars, bm_bars = [], []
+    start_d = date(2026, 1, 1)
+    for idx in range(45):
+        d = start_d + timedelta(days=idx)
+        ts = datetime(d.year, d.month, d.day, 10, 0, tzinfo=timezone.utc)
+        eq_val = Decimal("1200.00") + Decimal(idx)
+        bm_val = Decimal("24000.00") + Decimal(idx)
+        eq_bars.append(
+            ImportedPriceBar(
+                evidence_id=f"ev_nse_eq_{idx}",
+                source_id="nse_mcp_bhavcopy",
+                instrument_id="ICICIBANK",
+                session_date=d,
+                available_at=ts,
+                retrieved_at=ts,
+                close_paise=int(eq_val * 100),
+                adjusted_close_decimal=eq_val,
+                currency="INR",
+                exchange="NSE",
+                basis=SPLIT_ADJUSTED_BASIS,
+                is_synthetic=True,
+                canonical_locator="https://mcp.nseindia.in/bhavcopy/cm/mcp",
+                passage_locator=f"synthetic:ICICIBANK:{d.isoformat()}",
+                content_hash=canonical_hash({"i": idx}),
+            )
+        )
+        bm_bars.append(
+            ImportedPriceBar(
+                evidence_id=f"ev_nse_bm_{idx}",
+                source_id="nse_mcp_bhavcopy",
+                instrument_id="NIFTY50",
+                session_date=d,
+                available_at=ts,
+                retrieved_at=ts,
+                close_paise=int(bm_val * 100),
+                adjusted_close_decimal=bm_val,
+                currency="INR",
+                exchange="NSE",
+                basis=SPLIT_ADJUSTED_BASIS,
+                is_synthetic=True,
+                canonical_locator="https://mcp.nseindia.in/bhavcopy/cm/mcp",
+                passage_locator=f"synthetic:NIFTY50:{d.isoformat()}",
+                content_hash=canonical_hash({"b": idx}),
+            )
+        )
+    nse_bundle = NseHistoryBundle(
+        symbol="ICICIBANK",
+        benchmark_name="NIFTY 50",
+        equity_bars=eq_bars,
+        benchmark_bars=bm_bars,
+        unadjusted_latest_close_paise=eq_bars[-1].close_paise,
+        corporate_actions_count=0,
+        adjustment_method_version="test_v1",
+        ephemeral_only=True,
+    )
+    sec_ev = EvidenceRecord(
+        evidence_id="ev_sec_mid_1",
+        source_id="sec_edgar",
+        company_id="ICICIBANK",
+        canonical_locator="https://www.sec.gov/Archives/edgar/data/1103838/000095010326010820/dp249803_20f.htm",
+        passage_locator="Form 20-F (2026-07-20)",
+        permitted_excerpt="Consolidated net profit for FY2026.",
+        origin_cluster="cluster_sec_icici",
+        content_hash="a" * 64,
+        observed_at=datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc),
+        available_at=datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc),
+        retrieved_at=datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc),
+        rights_version="2026-11-20",
+        status="verified",
+        reason="test",
+        flags=EvidenceFlags(
+            authentic=True, supported=True, relevant=True, injection_detected=False,
+            rights_retrieval="allowed", rights_storage="allowed", rights_display="allowed",
+            rights_export="allowed", rights_model_transfer="allowed",
+        ),
+    )
+    from backend.app.schemas.evidence import ClaimRecord
+
+    sec_claim = ClaimRecord(
+        claim_id="cl_sec_mid_1",
+        entity_id="ICICIBANK",
+        claim_type="filing_fact",
+        proposition="ICICI Bank FY2026 net profit verified.",
+        value=Decimal("542077028000"),
+        unit="INR",
+        period="FY2026",
+        basis="Indian GAAP",
+        support_status="verified",
+    )
+    sec_filing = SecFilingExtraction(
+        symbol="ICICIBANK",
+        cik="0001103838",
+        form="20-F",
+        accession_number="0000950103-26-010820",
+        filing_date="2026-07-20",
+        canonical_url=sec_ev.canonical_locator,
+        evidence=sec_ev,
+        claim=sec_claim,
+    )
+
+    def _fetch_gdelt_and_revoke(**kwargs: Any) -> GdeltNarrativeSummary:
+        del kwargs
+        # Revoke sec_edgar model_transfer mid-job BEFORE committee dispatch boundary at real_pipeline.py:578
+        reg_box["current"] = revoked_reg
+        return GdeltNarrativeSummary(
+            status="unavailable",
+            reason="offline_test",
+            article_count=0,
+            distinct_origin_clusters=0,
+            clusters=[],
+            attribution="GDELT",
+        )
+
+    class ZeroAiSpyAdapter(MockModelAdapter):
+        provider_id = "gemini"
+        model_mode = "live"
+        model_id = "gemini-3.5-flash-lite"
+        calls = 0
+
+        def generate_structured(self, *args: Any, **kwargs: Any):
+            self.calls += 1
+            raise AssertionError("AI committee must NOT be dispatched after mid-run rights revocation")
+
+    spy = ZeroAiSpyAdapter()
+    settings = Settings(
+        _env_file=None,
+        database_path=str(db_path),
+        data_mode="real",
+        model_mode="live",
+        enable_real_ai_transfer=True,
+        gemini_destination="gemini_paid",
+        gemini_model="gemini-3.5-flash-lite",
+        gemini_api_key="dummy-offline-test",
+    )
+    execute_real_research_run(
+        repo=repo,
+        run_id="run_mid_revoke",
+        session_id="sess_mid_revoke",
+        company_id="ICICIBANK",
+        as_of=now,
+        model_mode="live",
+        settings=settings,
+        register=initial_reg,
+        policy=InstitutionalPolicy(),
+        adapter_override=spy,
+        providers=RealDataProviders(
+            fetch_nse=lambda **_: nse_bundle,
+            fetch_sec=lambda **_: sec_filing,
+            fetch_gdelt=_fetch_gdelt_and_revoke,
+        ),
+        deterministic_only=False,
+    )
+    assert spy.calls == 0
+    bundle = repo.get_run_bundle("run_mid_revoke", session_id="sess_mid_revoke")
+    assert bundle["arguments"] == []
+    assert bundle["thesis"] is None
+    assert bundle["usage"]["calls_dispatched"] == 0
+    assert bundle["manifest"]["committee_calls"] == 0
+    assert bundle["manifest"]["research_context_mode"] == "deterministic_only"

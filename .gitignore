@@ -37,3 +37,5 @@ specs/
 *.log
 tmp/
 .DS_Store
+
+/.internal/

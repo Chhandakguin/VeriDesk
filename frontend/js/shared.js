@@ -9,6 +9,7 @@
  */
 
 import { createSession, getReadiness } from './api.js';
+import { initI18n, t } from './i18n.js';
 
 export function getQueryParam(name) {
   const params = new URLSearchParams(window.location.search);
@@ -63,6 +64,7 @@ export function initAuthDialog(options = {}) {
   const formView = document.getElementById('auth-form-view');
   const switchBtn = document.getElementById('auth-switch-btn');
   const form = document.getElementById('auth-form');
+  const guestBtn = document.getElementById('auth-guest-btn');
   const passcodeInput = document.getElementById('auth-passcode');
   const modeSelect = document.getElementById('auth-mode');
   const errEl = document.getElementById('auth-error');
@@ -70,6 +72,7 @@ export function initAuthDialog(options = {}) {
 
   let sessionInfo = {
     authenticated: false,
+    authKind: null,
     mode: options.defaultMode || 'fixture',
     companiesCount: null,
     activeRunId: null,
@@ -82,6 +85,7 @@ export function initAuthDialog(options = {}) {
       setAuthenticated: () => {},
       setDefaultMode: () => {},
       setSessionInfo: () => {},
+      setGuestEnabled: () => {},
     };
   }
 
@@ -90,9 +94,13 @@ export function initAuthDialog(options = {}) {
     const modeEl = document.getElementById('session-info-mode');
     const scopeEl = document.getElementById('session-info-scope');
     if (statusEl) {
-      statusEl.textContent = sessionInfo.authenticated
-        ? 'Active (authenticated via HttpOnly session cookie)'
-        : 'Not authenticated';
+      if (!sessionInfo.authenticated) {
+        statusEl.textContent = 'Not authenticated';
+      } else if (sessionInfo.authKind === 'guest') {
+        statusEl.textContent = 'Active guest session (HttpOnly session cookie, no passcode)';
+      } else {
+        statusEl.textContent = 'Active (authenticated via HttpOnly session cookie)';
+      }
     }
     if (modeEl) {
       modeEl.textContent =
@@ -116,7 +124,7 @@ export function initAuthDialog(options = {}) {
     if (sessionView) sessionView.hidden = viewName !== 'session';
     if (formView) formView.hidden = viewName !== 'form';
     if (titleEl) {
-      titleEl.textContent = viewName === 'session' ? 'Session information' : 'Access research';
+      titleEl.textContent = viewName === 'session' ? 'Session information' : t('auth.access_research');
     }
   };
 
@@ -129,7 +137,9 @@ export function initAuthDialog(options = {}) {
     const shouldShowSession = Boolean(sessionInfo.authenticated && sessionView && !forceForm);
     showView(shouldShowSession ? 'session' : 'form');
     if (!dialog.open) dialog.showModal();
-    if (!shouldShowSession && passcodeInput) {
+    if (!shouldShowSession && guestBtn && !guestBtn.hidden && !guestBtn.disabled) {
+      guestBtn.focus();
+    } else if (!shouldShowSession && passcodeInput) {
       passcodeInput.focus();
     }
   };
@@ -141,10 +151,10 @@ export function initAuthDialog(options = {}) {
 
   const setAuthenticated = (isAuth) => {
     sessionInfo.authenticated = Boolean(isAuth);
-    const label = sessionInfo.authenticated ? 'Session active' : 'Access research';
+    const label = sessionInfo.authenticated ? t('auth.session_active') : t('auth.access_research');
     if (openBtn) {
       openBtn.textContent = label;
-      openBtn.setAttribute('aria-label', sessionInfo.authenticated ? 'View active session information' : 'Access research');
+      openBtn.setAttribute('aria-label', sessionInfo.authenticated ? 'View active session information' : t('auth.access_research'));
     }
     if (openMobileBtn) {
       openMobileBtn.textContent = label;
@@ -157,6 +167,13 @@ export function initAuthDialog(options = {}) {
       sessionInfo.mode = mode;
       if (modeSelect) modeSelect.value = mode;
       updateSessionInfoDom();
+    }
+  };
+
+  const setGuestEnabled = (enabled) => {
+    if (guestBtn) {
+      guestBtn.hidden = enabled === false;
+      guestBtn.disabled = enabled === false;
     }
   };
 
@@ -177,12 +194,40 @@ export function initAuthDialog(options = {}) {
     if (passcodeInput) passcodeInput.focus();
   });
 
+  guestBtn?.addEventListener('click', async () => {
+    const mode = 'fixture';
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    guestBtn.disabled = true;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const sess = await createSession({ guest: true, mode });
+      sessionInfo.mode = sess?.mode || mode;
+      sessionInfo.authKind = sess?.auth_kind || 'guest';
+      setAuthenticated(true);
+      close();
+      if (typeof options.onAuthenticated === 'function') {
+        await options.onAuthenticated(sessionInfo.mode, sessionInfo.authKind);
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = err?.message || 'Guest session could not be started. Try demo access code.';
+      }
+    } finally {
+      guestBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!passcodeInput || !passcodeInput.value.trim()) {
       if (errEl) {
         errEl.hidden = false;
-        errEl.textContent = 'Please enter the demo access code.';
+        errEl.textContent = 'Please enter the demo access code or use Guest access.';
       }
       return;
     }
@@ -195,15 +240,17 @@ export function initAuthDialog(options = {}) {
       errEl.textContent = '';
     }
     if (submitBtn) submitBtn.disabled = true;
+    if (guestBtn) guestBtn.disabled = true;
 
     try {
-      await createSession({ passcode, mode });
+      const sess = await createSession({ passcode, mode });
       passcodeInput.value = '';
-      sessionInfo.mode = mode;
+      sessionInfo.mode = sess?.mode || mode;
+      sessionInfo.authKind = sess?.auth_kind || 'passcode';
       setAuthenticated(true);
       close();
       if (typeof options.onAuthenticated === 'function') {
-        await options.onAuthenticated(mode);
+        await options.onAuthenticated(sessionInfo.mode, sessionInfo.authKind);
       }
     } catch (err) {
       passcodeInput.value = '';
@@ -213,10 +260,11 @@ export function initAuthDialog(options = {}) {
       }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
+      if (guestBtn) guestBtn.disabled = false;
     }
   });
 
-  return { open, close, setAuthenticated, setDefaultMode, setSessionInfo };
+  return { open, close, setAuthenticated, setDefaultMode, setSessionInfo, setGuestEnabled };
 }
 
 export async function initMethodologyTechDetails() {
@@ -252,6 +300,16 @@ export async function initMethodologyTechDetails() {
     } else {
       setField('tech-queue-budget', `Queue: ${r.queue_pending ?? 0} pending`);
     }
+    const capsNode = document.getElementById('tech-capabilities');
+    if (capsNode && r.capabilities && typeof r.capabilities === 'object') {
+      while (capsNode.firstChild) capsNode.removeChild(capsNode.firstChild);
+      for (const [k, v] of Object.entries(r.capabilities)) {
+        const pill = document.createElement('span');
+        pill.className = v ? 'badge badge--ok' : 'badge badge--neutral';
+        pill.textContent = `${k}: ${v ? 'Available' : 'Unavailable'}`;
+        capsNode.appendChild(pill);
+      }
+    }
   } catch (err) {
     if (dot) dot.className = 'status-dot status-dot--warn';
     setField('tech-readiness-status', err?.status === 503 ? 'Readiness checks reported blockers' : 'Backend unreachable');
@@ -263,6 +321,7 @@ export async function initMethodologyTechDetails() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  initI18n();
   initMobileNav();
   if (document.body.dataset.page === 'methodology') {
     initMethodologyTechDetails();

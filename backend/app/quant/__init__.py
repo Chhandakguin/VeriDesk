@@ -1,5 +1,15 @@
 """Deterministic quantitative intelligence package (TASK 008)."""
 
+from backend.app.quant.calibration import (
+    BASELINE_MODEL_VERSION,
+    CALIBRATION_DISCLOSURE,
+    CHALLENGER_MODEL_VERSION,
+    CalibrationBin,
+    ModelCalibrationMetrics,
+    WalkForwardCalibrationResult,
+    WalkForwardFold,
+    evaluate_walk_forward_calibration,
+)
 from backend.app.quant.corporate_actions import (
     CORPORATE_ACTION_METHOD_VERSION,
     AdjustedPricePoint,
@@ -50,16 +60,23 @@ from backend.app.quant.returns import (
 
 __all__ = [
     "AlignedPriceSeries",
+    "BASELINE_MODEL_VERSION",
     "CALCULATION_METHOD_VERSION",
+    "CALIBRATION_DISCLOSURE",
+    "CHALLENGER_MODEL_VERSION",
+    "CalibrationBin",
     "DEFAULT_RATIO_QUANT",
     "FORECAST_METHOD_VERSION",
     "FinancialRatioSelection",
     "ForecastBlock",
+    "ModelCalibrationMetrics",
     "PriceGapError",
     "QuantError",
     "ReturnSummary",
     "SPLIT_ADJUSTED_BASIS",
     "TypedOperand",
+    "WalkForwardCalibrationResult",
+    "WalkForwardFold",
     "align_price_series",
     "build_calculation_claim",
     "build_deterministic_forecast",
@@ -74,6 +91,7 @@ __all__ = [
     "compute_simple_return",
     "compute_yoy_growth",
     "evaluate_non_overlapping_blocks",
+    "evaluate_walk_forward_calibration",
     "extract_trading_days",
     "identify_operand",
     "parse_unit",

@@ -10,6 +10,7 @@
 import {
   ApiError,
   createIdempotencyKey,
+  createSession,
   getCompanies,
   getReadiness,
   getRun,
@@ -22,12 +23,13 @@ import {
   deriveUiState,
   isParentShockEligible,
 } from './state.js';
-import { renderMarketLabPage } from './render.js';
+import { renderExecutionModeAndProvenance, renderMarketLabPage } from './render.js';
 import {
   getQueryParam,
   initAuthDialog,
   setQueryParams,
 } from './shared.js';
+import { onLanguageChange } from './i18n.js';
 
 const state = createInitialState();
 let shockPollTimer = null;
@@ -90,6 +92,7 @@ function resetSessionState() {
 function syncSessionInfo() {
   authDialog?.setSessionInfo({
     authenticated: state.sessionAuthenticated,
+    authKind: state.sessionAuthKind,
     mode: state.sessionMode,
     companiesCount: state.companies.length || null,
     activeRunId: state.shockParentRunId,
@@ -100,6 +103,13 @@ function syncUi() {
   state.uiState = deriveUiState(state);
   syncSessionInfo();
   renderMarketLabPage(state);
+  if (state.shockParentRun) {
+    renderExecutionModeAndProvenance(state.shockParentRun);
+  }
+  const guestBtn = document.getElementById('lab-guest-btn');
+  if (guestBtn) {
+    guestBtn.hidden = state.sessionAuthenticated || state.readiness?.guest_sessions_enabled === false;
+  }
 }
 
 async function bootstrap() {
@@ -114,6 +124,7 @@ async function bootstrap() {
     state.readinessOk = true;
     state.sessionMode = readiness.data_mode || 'fixture';
     authDialog?.setDefaultMode(state.sessionMode);
+    authDialog?.setGuestEnabled(readiness.guest_sessions_enabled !== false);
   } catch (err) {
     if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness || isAbortError(err)) return;
     if (err instanceof ApiError && err.status === 503) {
@@ -425,10 +436,11 @@ function pollShockChildRun(childRunId, attempt, expectedEpoch = sessionEpoch) {
 
 function bindEvents() {
   authDialog = initAuthDialog({
-    onAuthenticated: async (mode) => {
+    onAuthenticated: async (mode, authKind = 'passcode') => {
       resetSessionState();
       const epoch = sessionEpoch;
       state.sessionAuthenticated = true;
+      state.sessionAuthKind = authKind;
       state.sessionMode = mode;
       const companiesOpId = ++opIds.companies;
       const companiesSignal = nextSignal('companies');
@@ -458,6 +470,29 @@ function bindEvents() {
   });
 
   document.getElementById('lab-auth-btn')?.addEventListener('click', () => authDialog?.open(true));
+  document.getElementById('lab-guest-btn')?.addEventListener('click', async () => {
+    try {
+      const sess = await createSession({ guest: true, mode: 'fixture' });
+      resetSessionState();
+      const epoch = sessionEpoch;
+      state.sessionAuthenticated = true;
+      state.sessionAuthKind = sess?.auth_kind || 'guest';
+      state.sessionMode = sess?.mode || 'fixture';
+      const res = await getCompanies(nextSignal('companies'));
+      if (epoch !== sessionEpoch) return;
+      state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
+      syncUi();
+    } catch (err) {
+      state.banner = {
+        level: 'danger',
+        title: 'Guest session could not start',
+        message: err?.message || 'Unable to start guest session.',
+        meta: '',
+        retryable: false,
+      };
+      syncUi();
+    }
+  });
 
   document.getElementById('shock-event-input')?.addEventListener('input', (e) => {
     const count = e.target.value.length;
@@ -467,6 +502,7 @@ function bindEvents() {
   });
 
   document.getElementById('shock-form')?.addEventListener('submit', handleShockSubmit);
+  onLanguageChange(() => syncUi());
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -201,3 +201,31 @@
   gap: var(--space-6);
   padding-top: var(--space-10);
 }
+
+/* ── Home Claim-First Verifier (M2-6) ─────────────────────────────────────── */
+
+.claim-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.claim-verifier-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.claim-form-panel,
+.claim-result-panel {
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .claim-verifier-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -20,6 +20,7 @@ from backend.app.orchestration.committee import CommitteeRequest, CommitteeResul
 from backend.app.orchestration.replay import build_run_replay_manifest_record
 from backend.app.orchestration.shocks import compare_bundles, numerical_inputs, risk_input_hash
 from backend.app.policy import InstitutionalPolicy
+from backend.app.quant.calibration import evaluate_walk_forward_calibration
 from backend.app.quant.forecast import build_deterministic_forecast
 from backend.app.quant.operands import (
     CALCULATION_METHOD_VERSION,
@@ -29,6 +30,7 @@ from backend.app.quant.returns import align_price_series, compute_return_summary
 from backend.app.records.db import connect, transaction
 from backend.app.records.hashing import canonical_hash
 from backend.app.records.repository import ResearchRepository
+from backend.app.risk.backtest import BacktestCompanySpec, execute_portfolio_backtest
 from backend.app.risk.engine import CompanyRiskInput, RiskEvaluationResult, evaluate_portfolio
 from backend.app.schemas.evidence import ClaimRecord, EvidenceRecord
 from backend.app.schemas.forecast import Forecast
@@ -163,6 +165,50 @@ def _compute_quant_artifacts(
     )
     calc_claims = ratio_selection.calculation_claims
 
+    calibration_res = evaluate_walk_forward_calibration(
+        company_id=company_id,
+        equity_bars=equity_bars,
+        calendar=bundle.calendar,
+        benchmark_bars=benchmark_bars,
+        benchmark_id=benchmark_id,
+        as_of=as_of_dt,
+        policy=policy,
+        reject_future=True,
+        is_synthetic=bundle.is_synthetic,
+        fixture_label=bundle.fixture_label,
+    )
+    company_meta = next(
+        (c for c in bundle.companies.companies if c.company_id == company_id), None
+    )
+    filing_count = sum(1 for c in admitted_claims if c.claim_type == "filing_fact")
+    narrative_count = sum(1 for c in admitted_claims if c.claim_type == "narrative_fact")
+    backtest_res = execute_portfolio_backtest(
+        run_id=f"bt_{company_id}",
+        companies=[
+            BacktestCompanySpec(
+                company_id=company_id,
+                sector=company_meta.sector if company_meta is not None else None,
+                sector_verified=company_meta is not None,
+                has_admitted_filing_fact=filing_count > 0,
+                has_admitted_narrative_fact=narrative_count > 0,
+                has_material_contradiction=False,
+                judge_abstained=False,
+            )
+        ],
+        equity_bars=equity_bars,
+        calendar=bundle.calendar,
+        benchmark_bars=benchmark_bars,
+        benchmark_id=benchmark_id,
+        as_of=as_of_dt,
+        policy=policy,
+        data_mode="fixture",
+        reject_future=True,
+        is_synthetic=bundle.is_synthetic,
+        fixture_label=bundle.fixture_label,
+    )
+    calibration_summary = calibration_res.model_dump(mode="json")
+    backtest_summary = backtest_res.model_dump(mode="json")
+
     quant_summary = {
         "calculation_method_version": CALCULATION_METHOD_VERSION,
         "aligned_sessions": len(aligned.dates),
@@ -178,6 +224,8 @@ def _compute_quant_artifacts(
         "forecast_n": forecast.n,
         "reported_ratios": ratio_selection.reported_ratios,
         "withheld_calculations": ratio_selection.withheld_calculations,
+        "calibration_summary": calibration_summary,
+        "backtest_summary": backtest_summary,
     }
     return calc_claims, forecast, latest_close_paise, quant_summary
 
@@ -604,6 +652,8 @@ def execute_research_run(
             "fixture_label": "FICTIONAL_FIXTURE",
             "disclosure": risk_result.disclosure,
             "quant_summary": quant_summary,
+            "calibration_summary": quant_summary["calibration_summary"],
+            "backtest_summary": quant_summary["backtest_summary"],
             "missing_categories": admission.missing_categories,
             "evidence_decisions": [
                 {

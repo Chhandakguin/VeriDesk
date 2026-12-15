@@ -351,8 +351,8 @@ def test_ssrf_and_default_disabled_url_fetch_and_readiness(tmp_path: Path, monke
         rd = client.get("/api/v1/readiness").json()
         assert rd["capabilities"]["claims"] is True
         assert rd["capabilities"]["ai"] is False
-        assert rd["capabilities"]["forecasts"] is False
-        assert rd["capabilities"]["backtests"] is False
+        assert rd["capabilities"]["forecasts"] is True
+        assert rd["capabilities"]["backtests"] is True
         assert rd["real_mode_available"] is False
 
         disallowed_urls = [

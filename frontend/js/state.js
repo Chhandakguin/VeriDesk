@@ -270,9 +270,13 @@ export function createInitialState() {
     readiness: null,
     readinessOk: false,
     sessionAuthenticated: false,
+    sessionAuthKind: null,
     sessionMode: 'fixture',
     companies: [],
     selectedCompanyId: '',
+    requestedExecutionMode: 'offline',
+    allowProviderFallback: false,
+    replayRunId: '',
     evidenceFilter: 'all',
 
     // Active baseline (root) run
@@ -282,6 +286,24 @@ export function createInitialState() {
     activeRunEndedAt: null,
     evidenceList: [],
     runClaims: [],
+
+    // Journey 1: Claim-first verifier state (5 states: empty|loading|blocked|completed|failed)
+    claimState: 'empty',
+    claimResult: null,
+    claimError: null,
+    claimExecutionMode: 'offline',
+    claimAllowFallback: false,
+    claimReplayId: '',
+
+    // Journey 2: Real EDGAR Filings Explorer state (5 states)
+    filingsState: 'empty',
+    filingsData: null,
+    filingsError: null,
+
+    // Journey 3: Walk-forward calibration & synthetic paper backtest state (5 states)
+    calibrationState: 'empty',
+    calibrationData: null,
+    calibrationError: null,
 
     // Market Shock child run & comparison
     shockParentRunId: null,
@@ -527,4 +549,132 @@ export function formatPolicyPercentage(value) {
   if (!Number.isFinite(num)) return null;
   const pct = num <= 1 ? num * 100 : num;
   return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(1))}%`;
+}
+
+/**
+ * Classifies an API error into explicit UI state: 'blocked' (403/503 or rights/policy denial)
+ * vs 'failed' (sanitized error with optional retryable flag).
+ */
+export function classifyUiRequestState(err) {
+  const status = err?.status;
+  const code = String(err?.code || '').toUpperCase();
+  if (
+    status === 403 ||
+    status === 503 ||
+    code.includes('SOURCE_RIGHTS_DENIED') ||
+    code.startsWith('SOURCE_') ||
+    code.includes('REAL_MODE_DISABLED') ||
+    code.includes('GUEST_REAL_MODE_DENIED') ||
+    code.includes('GUEST_SESSIONS_DISABLED')
+  ) {
+    return 'blocked';
+  }
+  return 'failed';
+}
+
+const MODE_LABELS = {
+  offline: 'Offline (Deterministic)',
+  live: 'Live AI',
+  replay: 'Pinned Replay',
+  legacy_mock: 'Legacy Mock',
+};
+
+/**
+ * Formats requested_mode vs actual_mode explicitly without masking pending/null or fallback.
+ */
+export function formatExecutionModeBadge(requestedMode, actualMode, status = '') {
+  const req = requestedMode ? String(requestedMode).toLowerCase() : null;
+  const act = actualMode ? String(actualMode).toLowerCase() : null;
+  const st = String(status || '').toLowerCase();
+
+  const reqLabel = req ? (MODE_LABELS[req] || req) : '—';
+  let actLabel = 'Pending';
+  let variant = 'neutral';
+  let pending = false;
+
+  if (act) {
+    actLabel = MODE_LABELS[act] || act;
+    variant = act === 'live' ? 'active' : act === 'replay' ? 'ok' : 'neutral';
+  } else if (st === 'failed') {
+    actLabel = 'None (Failed)';
+    variant = 'danger';
+  } else {
+    pending = true;
+    actLabel = 'Pending';
+    variant = 'warn';
+  }
+
+  const mismatched = Boolean(req && act && req !== act);
+  return {
+    requested: req,
+    actual: act,
+    requestedLabel: reqLabel,
+    actualLabel: actLabel,
+    pending,
+    mismatched,
+    variant: mismatched ? 'warn' : variant,
+  };
+}
+
+/**
+ * Distinguishes all 4 claim verdicts explicitly (missing evidence != contradicted).
+ */
+export function formatClaimVerdict(verdict) {
+  const key = String(verdict || '').toLowerCase();
+  if (key === 'verified') {
+    return {
+      key: 'verified',
+      label: 'Verified',
+      variant: 'ok',
+      summary: 'Supported by admitted source evidence.',
+    };
+  }
+  if (key === 'contradicted') {
+    return {
+      key: 'contradicted',
+      label: 'Contradicted',
+      variant: 'danger',
+      summary: 'Refuted by admitted source evidence.',
+    };
+  }
+  if (key === 'suspicious') {
+    return {
+      key: 'suspicious',
+      label: 'Suspicious',
+      variant: 'danger',
+      summary: 'Quarantined due to instruction-override or hidden formatting signals.',
+    };
+  }
+  return {
+    key: 'unverified',
+    label: 'Unverified',
+    variant: 'warn',
+    summary: 'No admitted evidence confirms or refutes this claim (missing evidence is not contradiction).',
+  };
+}
+
+export function formatCapabilityStatus(capabilities) {
+  const caps = capabilities && typeof capabilities === 'object' ? capabilities : {};
+  const order = [
+    { key: 'filings', label: 'Filings' },
+    { key: 'claims', label: 'Claims' },
+    { key: 'ai', label: 'Live AI' },
+    { key: 'forecasts', label: 'Forecasts' },
+    { key: 'backtests', label: 'Backtests' },
+  ];
+  return order.map((item) => ({
+    key: item.key,
+    label: item.label,
+    enabled: Boolean(caps[item.key]),
+  }));
+}
+
+export function extractMixedProviderFlag(provenance, usage = null) {
+  if (provenance?.mixed_provider_execution === true || usage?.mixed_provider_execution === true) {
+    return true;
+  }
+  const calls = Array.isArray(provenance?.calls) ? provenance.calls : [];
+  if (calls.some((c) => c?.fallback_used === true)) return true;
+  const providers = new Set(calls.map((c) => c?.provider_id).filter(Boolean));
+  return providers.size > 1;
 }

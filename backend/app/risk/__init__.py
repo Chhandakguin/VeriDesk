@@ -7,6 +7,14 @@ from backend.app.risk.allocation import (
     check_eligibility,
     compute_target_weights,
 )
+from backend.app.risk.backtest import (
+    BACKTEST_DISCLOSURE,
+    BacktestCompanySpec,
+    BacktestFill,
+    BacktestStep,
+    PortfolioBacktestResult,
+    execute_portfolio_backtest,
+)
 from backend.app.risk.engine import (
     ILLUSTRATIVE_DISCLOSURE,
     RiskEvaluationResult,
@@ -19,8 +27,13 @@ from backend.app.risk.stress import (
 )
 
 __all__ = [
+    "BACKTEST_DISCLOSURE",
+    "BacktestCompanySpec",
+    "BacktestFill",
+    "BacktestStep",
     "CompanyRiskInput",
     "ILLUSTRATIVE_DISCLOSURE",
+    "PortfolioBacktestResult",
     "PostShockMetrics",
     "RiskEvaluationResult",
     "calculate_drawdown",
@@ -30,4 +43,5 @@ __all__ = [
     "compute_target_weights",
     "evaluate_portfolio",
     "evaluate_stress",
+    "execute_portfolio_backtest",
 ]

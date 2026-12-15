@@ -22,14 +22,22 @@
         <a href="index.html" class="brand-wordmark">VeriDesk</a>
 
         <nav class="primary-nav" aria-label="Primary navigation">
-          <a href="research.html" class="nav-link">Research</a>
-          <a href="market-lab.html" class="nav-link" aria-current="page">Market Lab</a>
-          <a href="methodology.html" class="nav-link">Methodology</a>
-          <a href="about.html" class="nav-link">About</a>
+          <a href="research.html" class="nav-link" data-i18n="nav.research">Research</a>
+          <a href="market-lab.html" class="nav-link" aria-current="page" data-i18n="nav.market_lab">Market Lab</a>
+          <a href="methodology.html" class="nav-link" data-i18n="nav.methodology">Methodology</a>
+          <a href="about.html" class="nav-link" data-i18n="nav.about">About</a>
         </nav>
 
         <div class="header-actions">
-          <button id="auth-open-btn" type="button" class="btn btn-outline btn-sm">Access research</button>
+          <div class="lang-switcher">
+            <label for="lang-select" class="sr-only" data-i18n="lang.label">Language</label>
+            <select id="lang-select" class="lang-select" aria-label="Language">
+              <option value="en">English</option>
+              <option value="hi">हिन्दी (Hindi)</option>
+              <option value="bn">বাংলা (Bengali)</option>
+            </select>
+          </div>
+          <button id="auth-open-btn" type="button" class="btn btn-outline btn-sm" data-i18n="auth.access_research">Access research</button>
           <button
             id="mobile-menu-btn"
             type="button"
@@ -45,13 +53,23 @@
         </div>
       </div>
 
+      <div id="lang-translation-notice" class="lang-notice" role="status" aria-live="polite" hidden></div>
+
       <div id="mobile-nav-panel" class="mobile-nav-panel" hidden>
         <nav class="mobile-nav-list" aria-label="Mobile navigation">
-          <a href="research.html" class="mobile-nav-link">Research</a>
-          <a href="market-lab.html" class="mobile-nav-link" aria-current="page">Market Lab</a>
-          <a href="methodology.html" class="mobile-nav-link">Methodology</a>
-          <a href="about.html" class="mobile-nav-link">About</a>
-          <button id="auth-open-mobile-btn" type="button" class="btn btn-outline btn-sm mt-2">Access research</button>
+          <a href="research.html" class="mobile-nav-link" data-i18n="nav.research">Research</a>
+          <a href="market-lab.html" class="mobile-nav-link" aria-current="page" data-i18n="nav.market_lab">Market Lab</a>
+          <a href="methodology.html" class="mobile-nav-link" data-i18n="nav.methodology">Methodology</a>
+          <a href="about.html" class="mobile-nav-link" data-i18n="nav.about">About</a>
+          <div class="lang-switcher mt-2">
+            <label for="mobile-lang-select" class="field-label" data-i18n="lang.label">Language</label>
+            <select id="mobile-lang-select" class="lang-select" aria-label="Mobile language selector">
+              <option value="en">English</option>
+              <option value="hi">हिन्दी (Hindi)</option>
+              <option value="bn">বাংলা (Bengali)</option>
+            </select>
+          </div>
+          <button id="auth-open-mobile-btn" type="button" class="btn btn-outline btn-sm mt-2" data-i18n="auth.access_research">Access research</button>
         </nav>
       </div>
     </header>
@@ -60,7 +78,7 @@
       <section class="page-intro">
         <div class="container page-intro-inner">
           <div class="page-intro-copy">
-            <h1 class="page-title">Market Shock Laboratory</h1>
+            <h1 class="page-title" data-i18n="market_lab.title">Market Shock Laboratory</h1>
             <p class="lead-copy">
               Test how VeriDesk responds to unseen market events, unverified rumors, or adversarial text under controlled replay.
             </p>
@@ -69,6 +87,7 @@
               <span class="provenance-sep" aria-hidden="true">·</span>
               <span id="provenance-model-text"></span>
             </div>
+            <div id="readiness-capabilities-bar" class="capabilities-bar" aria-label="System capabilities" hidden></div>
           </div>
         </div>
       </section>
@@ -92,7 +111,8 @@
           </p>
           <div class="header-actions mt-2">
             <a href="research.html" class="btn btn-primary">Go to Research Workspace</a>
-            <button id="lab-auth-btn" type="button" class="btn btn-outline">Access research</button>
+            <button id="lab-guest-btn" type="button" class="btn btn-outline" data-i18n="auth.guest_btn">Continue as Guest (no passcode)</button>
+            <button id="lab-auth-btn" type="button" class="btn btn-outline" data-i18n="auth.access_research">Access research</button>
           </div>
         </section>
 
@@ -112,6 +132,10 @@
               <div>
                 <span class="meta-label">Baseline forecast</span>
                 <p id="lab-baseline-prob" class="meta-value mt-1">—</p>
+              </div>
+              <div class="mode-badges-row">
+                <span id="ov-requested-mode" class="badge badge--neutral">Requested: —</span>
+                <span id="ov-actual-mode" class="badge badge--neutral">Actual: Pending</span>
               </div>
             </div>
             <a id="lab-back-to-report" href="research.html" class="btn btn-outline btn-sm">
@@ -338,9 +362,13 @@
 
       <div id="auth-form-view">
         <p class="body-subtle">
-          Enter the demonstration access code to load baseline reports and submit Market Shock tests.
+          Start immediately as a Guest in fictional demonstration mode, or enter a demonstration access code.
         </p>
-        <form id="auth-form" class="shock-form mt-4" autocomplete="off">
+        <button id="auth-guest-btn" type="button" class="btn btn-primary btn-full mt-4" data-i18n="auth.guest_btn">
+          Continue as Guest (no passcode)
+        </button>
+        <p class="body-subtle mt-4" data-i18n="auth.passcode_divider">Or sign in with demo access code</p>
+        <form id="auth-form" class="shock-form mt-2" autocomplete="off">
           <div class="field-group">
             <label for="auth-passcode" class="field-label">Demo access code</label>
             <input id="auth-passcode" name="passcode" type="password" required autocomplete="off" placeholder="Enter access code" class="input">

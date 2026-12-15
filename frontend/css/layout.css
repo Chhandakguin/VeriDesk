@@ -262,3 +262,62 @@
   font-size: var(--text-xs);
   color: var(--muted);
 }
+
+/* ── Multilingual Accessibility & Capabilities Bar (M2-6) ─────────────────── */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.lang-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lang-select {
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-full);
+  padding: 6px 12px;
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.lang-select:focus-visible {
+  outline: 2px solid var(--pure-white);
+  outline-offset: 2px;
+}
+
+.lang-notice {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
+  border-top: 1px solid var(--status-warn-border);
+  padding: 6px var(--space-6);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.capabilities-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mode-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}

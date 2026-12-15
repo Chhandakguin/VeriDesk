@@ -96,12 +96,14 @@ export function getReadiness(signal) {
 
 /**
  * Establishes HttpOnly session cookie (pw_session).
+ * Supports passcode-free guest access (`{ guest: true, mode }`) or legacy `{ passcode, mode }`.
  * Caller must clear passcode from form inputs immediately after invocation.
  */
-export function createSession({ passcode, mode }, signal) {
+export function createSession({ passcode = null, guest = false, mode = 'fixture' } = {}, signal) {
+  const body = guest === true && !passcode ? { guest: true, mode } : { passcode, mode };
   return requestJson('/sessions', {
     method: 'POST',
-    body: { passcode, mode },
+    body,
     signal,
   });
 }
@@ -110,17 +112,90 @@ export function getCompanies(signal) {
   return requestJson('/companies', { signal });
 }
 
+export function getFilings(signal) {
+  return requestJson('/filings', { signal });
+}
+
+export function getCalibration(companyId = null, signal) {
+  const qs = new URLSearchParams();
+  if (companyId) qs.set('company_id', companyId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson(`/calibration${suffix}`, { signal });
+}
+
 /**
- * Creates and enqueues a P0 single-company research run.
+ * Verifies a bounded financial claim via POST /api/v1/claims/verify.
+ * Supports executionMode ('offline' | 'live' | 'replay' | 'legacy_mock').
+ */
+export function verifyClaim(
+  {
+    claimText,
+    companyId = null,
+    asOf = null,
+    sourceUrl = null,
+    executionMode = 'offline',
+    allowProviderFallback = null,
+    replayVerificationId = null,
+  },
+  idempotencyKey,
+  signal,
+) {
+  const body = {
+    claim_text: claimText,
+    execution_mode: executionMode || 'offline',
+  };
+  if (companyId) body.company_id = companyId;
+  if (asOf) body.as_of = asOf;
+  if (sourceUrl && sourceUrl.trim()) body.source_url = sourceUrl.trim();
+  if (body.execution_mode === 'live' && allowProviderFallback !== null && allowProviderFallback !== undefined) {
+    body.allow_provider_fallback = Boolean(allowProviderFallback);
+  }
+  if (body.execution_mode === 'replay' && replayVerificationId) {
+    body.replay_verification_id = replayVerificationId;
+  }
+  return requestJson('/claims/verify', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey || createIdempotencyKey('clmv') },
+    body,
+    signal,
+  });
+}
+
+export function getClaimVerification(verificationId, signal) {
+  return requestJson(`/claims/verify/${encodeURIComponent(verificationId)}`, { signal });
+}
+
+/**
+ * Creates and enqueues a P0/V2 single-company research run.
  * Requires mandatory Idempotency-Key header.
  */
-export function createRun({ companyId, asOf = null, dataMode }, idempotencyKey, signal) {
+export function createRun(
+  {
+    companyId,
+    asOf = null,
+    dataMode,
+    requestedExecutionMode = null,
+    allowProviderFallback = null,
+    replayRunId = null,
+  },
+  idempotencyKey,
+  signal,
+) {
   const body = {
     company_ids: [companyId],
     data_mode: dataMode,
   };
   if (asOf) {
     body.as_of = asOf;
+  }
+  if (requestedExecutionMode) {
+    body.requested_execution_mode = requestedExecutionMode;
+  }
+  if (requestedExecutionMode === 'live' && allowProviderFallback !== null && allowProviderFallback !== undefined) {
+    body.allow_provider_fallback = Boolean(allowProviderFallback);
+  }
+  if (requestedExecutionMode === 'replay' && replayRunId) {
+    body.replay_run_id = replayRunId;
   }
   return requestJson('/runs', {
     method: 'POST',

@@ -55,6 +55,7 @@ from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
 from backend.app.orchestration.worker import MAX_PENDING_RUNS, QueuedJob, QueueFullError
 from backend.app.policy import InstitutionalPolicy
+from backend.app.quant.calibration import evaluate_walk_forward_calibration
 from backend.app.records.db import connect
 from backend.app.records.hashing import canonical_hash
 from backend.app.records.repository import (
@@ -64,6 +65,7 @@ from backend.app.records.repository import (
     ResearchRepository,
     SessionIsolationError,
 )
+from backend.app.risk.backtest import BacktestCompanySpec, execute_portfolio_backtest
 from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel, validate_identifier
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ResearchRun
@@ -73,7 +75,11 @@ from backend.app.sources.registry import (
     SourceRightsRegister,
     get_default_register,
 )
-from backend.app.sources.sec_edgar import ingest_edgar_snapshot, SecEdgarError
+from backend.app.sources.sec_edgar import (
+    ingest_edgar_snapshot,
+    SEC_SOURCE_ID,
+    SecEdgarError,
+)
 
 SESSION_COOKIE_NAME = "pw_session"
 DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
@@ -564,12 +570,26 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
             real_ai_transfer_enabled=settings.enable_real_ai_transfer,
         )
     )
+    fixture_quant_rights_ok = bool(
+        register.is_operation_permitted("fictional_fixture", "retrieval")
+        and register.is_operation_permitted("fictional_fixture", "derived_output")
+        and register.is_operation_permitted("fictional_fixture", "display")
+    )
+    fixture_quant_runtime_ok = False
+    if db_ok and settings.data_mode == "fixture" and fixture_quant_rights_ok:
+        try:
+            bundle = load_fixture_bundle(state.fixtures_dir, register=register)
+            fixture_quant_runtime_ok = bool(bundle.companies.companies and bundle.prices.bars and bundle.calendar)
+        except Exception:
+            fixture_quant_runtime_ok = False
+    forecasts_ready = bool(fixture_quant_rights_ok and fixture_quant_runtime_ok)
+    backtests_ready = bool(fixture_quant_rights_ok and fixture_quant_runtime_ok)
     capabilities = {
         "filings": bool(filings_ready),
         "claims": claims_ready,
         "ai": ai_ready,
-        "forecasts": False,
-        "backtests": False,
+        "forecasts": forecasts_ready,
+        "backtests": backtests_ready,
     }
 
     ready = db_ok and not blockers
@@ -582,6 +602,8 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         "data_mode": settings.data_mode,
         "real_mode_available": real_mode_available,
         "real_data_ai_transfer_enabled": real_ai_transfer_permitted,
+        "forecasts_scope": "fictional_fixture_only" if forecasts_ready else "disabled",
+        "backtests_scope": "fictional_fixture_only" if backtests_ready else "disabled",
         "fallback_provider_configured": bool(
             settings.groq_api_key.get_secret_value().strip() and settings.groq_model.strip()
         ),
@@ -2174,3 +2196,251 @@ def get_claim_verification(
     except (RecordNotFoundError, SessionIsolationError) as exc:
         raise _api_error(404, code="verification_not_found", message="Claim verification not found.") from exc
     return _apply_claim_read_policy(record["response"], record["source_ids"], register)
+
+
+def _compute_ece(bins: list[dict[str, Any]]) -> float | None:
+    total = sum(int(b.get("count") or 0) for b in bins)
+    if total <= 0:
+        return None
+    ece = 0.0
+    for b in bins:
+        cnt = int(b.get("count") or 0)
+        if cnt <= 0 or b.get("mean_pred") is None or b.get("observed_freq") is None:
+            continue
+        ece += (cnt / total) * abs(float(b["mean_pred"]) - float(b["observed_freq"]))
+    return round(ece, 6)
+
+
+def _with_metric_aliases(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
+    if metrics is None:
+        return None
+    raw_bins = list(metrics.get("calibration_bins") or [])
+    norm_bins = []
+    for b in raw_bins:
+        norm_bins.append(
+            {
+                **b,
+                "bin_range": b.get("bin_label"),
+                "predicted_mean": b.get("mean_pred"),
+                "empirical_rate": b.get("observed_freq"),
+            }
+        )
+    return {
+        **metrics,
+        "n": metrics.get("sample_count"),
+        "ece": _compute_ece(raw_bins),
+        "calibration_bins": norm_bins,
+        "bins": norm_bins,
+    }
+
+
+@router.get("/filings")
+def list_verified_filings(request: Request) -> dict[str, Any]:
+    """Return rights-checked FY2026 EDGAR 20-F verified/unverified metrics for ICICI Bank & HDFC Bank."""
+    state = _get_state(request)
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+
+    for op in ("retrieval", "storage", "derived_output", "display"):
+        try:
+            register.require_operation_permitted(SEC_SOURCE_ID, op)  # type: ignore[arg-type]
+        except SourceRightsError as exc:
+            raise _api_error(
+                403,
+                code="SOURCE_RIGHTS_DENIED",
+                message=f"Filings {op} is denied by current source rights policy for '{SEC_SOURCE_ID}' ({exc.state}).",
+                stage="compliance",
+            ) from exc
+
+    excerpts_allowed = register.is_operation_permitted(SEC_SOURCE_ID, "excerpts")
+    export_allowed = register.is_operation_permitted(SEC_SOURCE_ID, "export")
+    sec_entry = register.get(SEC_SOURCE_ID)
+    assert sec_entry is not None
+    snapshot_read_reg = SourceRightsRegister(
+        [
+            (
+                sec_entry.model_copy(
+                    update={
+                        "permissions": sec_entry.permissions.model_copy(
+                            update={"excerpts": "allowed", "export": "allowed"}
+                        )
+                    }
+                )
+                if e.source_id == SEC_SOURCE_ID
+                else e
+            )
+            for e in register.list_sources()
+        ]
+    )
+
+    companies_out: list[dict[str, Any]] = []
+    for symbol in ("ICICIBANK", "HDFCBANK"):
+        try:
+            ingested = ingest_edgar_snapshot(symbol, register=snapshot_read_reg)
+        except (SecEdgarError, SourceRightsError, OSError, ValueError) as exc:
+            raise _api_error(503, code="filings_unavailable", message=f"Verified EDGAR filings snapshot unavailable: {exc}") from exc
+
+        verified_rows: list[dict[str, Any]] = []
+        for fact in ingested.facts:
+            acc = ingested.accession_number
+            verified_rows.append(
+                {
+                    "metric_id": fact.metric_id,
+                    "label": fact.label,
+                    "value": str(fact.normalized_value),
+                    "unit": fact.unit,
+                    "currency": fact.currency,
+                    "period": fact.period,
+                    "period_start": fact.period_start,
+                    "period_end": fact.period_end,
+                    "period_type": fact.period_type,
+                    "accounting_basis": fact.accounting_basis,
+                    "consolidation_scope": fact.consolidation_scope,
+                    "passage_locator": (
+                        f"Form 20-F ({acc}, accepted {ingested.available_at.isoformat()}) — "
+                        f"Table {fact.table_index}, Row {fact.row_index} ({fact.label})"
+                    ),
+                    "permitted_excerpt": fact.raw_row_excerpt if excerpts_allowed else None,
+                    "excerpts_redacted": not excerpts_allowed,
+                    "excerpt_sha256": fact.excerpt_sha256,
+                    "attribution_text": "Regulatory filings sourced from U.S. SEC EDGAR.",
+                }
+            )
+        unverified_rows = [
+            {
+                "metric_id": mid,
+                "label": str(m_obj.get("label") or mid),
+                "status": str(m_obj.get("status") or "unverified"),
+                "reason": str(m_obj.get("reason") or "Excluded from verified metrics pending independent derivation."),
+                "unit": m_obj.get("unit"),
+                "period_end": m_obj.get("period_end"),
+            }
+            for mid, m_obj in ingested.unverified_metrics.items()
+        ]
+        companies_out.append(
+            {
+                "company_id": ingested.issuer.company_id,
+                "ticker": ingested.issuer.ads_ticker,
+                "domestic_ticker": ingested.issuer.domestic_ticker,
+                "name": ingested.issuer.entity_name,
+                "cik": ingested.issuer.cik,
+                "isin": ingested.issuer.isin,
+                "accession_number": ingested.accession_number,
+                "acceptance_datetime": ingested.available_at.isoformat(),
+                "filing_date": ingested.filing_date,
+                "period_end": ingested.report_date,
+                "accounting_basis": ingested.issuer.accounting_basis,
+                "consolidation_scope": ingested.facts[0].consolidation_scope if ingested.facts else "Consolidated",
+                "canonical_locator": ingested.canonical_url,
+                "verified_metrics": verified_rows,
+                "unverified_metrics": unverified_rows,
+            }
+        )
+
+    return {
+        "source_id": SEC_SOURCE_ID,
+        "rights_display": "allowed",
+        "rights_export": "allowed" if export_allowed else "denied",
+        "excerpts_redacted": not excerpts_allowed,
+        "attribution_text": "Regulatory filings sourced from U.S. SEC EDGAR.",
+        "companies": companies_out,
+    }
+
+
+@router.get("/calibration")
+def get_fixture_calibration_and_backtest(
+    request: Request,
+    company_id: Identifier | None = Query(default=None),
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
+    """Return walk-forward calibration & 100,000 INR cost-aware backtest strictly on synthetic fixtures."""
+    state = _get_state(request)
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+
+    if session.get("mode") == "real":
+        raise _api_error(
+            403,
+            code="SOURCE_RIGHTS_DENIED",
+            message="Walk-forward forecasting and portfolio backtesting are disabled for real market data; use synthetic demonstration mode.",
+            stage="compliance",
+        )
+    for op in ("retrieval", "storage", "derived_output", "display"):
+        try:
+            register.require_operation_permitted("fictional_fixture", op)  # type: ignore[arg-type]
+        except SourceRightsError as exc:
+            raise _api_error(
+                403,
+                code="SOURCE_RIGHTS_DENIED",
+                message=f"Synthetic calibration/backtest {op} is denied by source rights policy ({exc.state}).",
+                stage="compliance",
+            ) from exc
+
+    bundle = load_fixture_bundle(state.fixtures_dir, register=register)
+    target_cid = company_id or bundle.companies.companies[0].company_id
+    company_meta = next((c for c in bundle.companies.companies if c.company_id == target_cid), None)
+    if company_meta is None:
+        raise _api_error(404, code="unknown_company", message=f"Company '{target_cid}' not found in permitted fixture universe.")
+
+    equity_bars = [b for b in bundle.prices.bars if b.instrument_id == target_cid]
+    benchmark_id = bundle.companies.benchmark.benchmark_id
+    benchmark_bars = list(bundle.benchmark.bars)
+    policy = InstitutionalPolicy()
+    cal_res = evaluate_walk_forward_calibration(
+        company_id=target_cid,
+        equity_bars=equity_bars,
+        calendar=bundle.calendar,
+        benchmark_bars=benchmark_bars,
+        benchmark_id=benchmark_id,
+        policy=policy,
+        reject_future=True,
+        is_synthetic=True,
+        fixture_label="FICTIONAL_FIXTURE",
+    )
+    bt_res = execute_portfolio_backtest(
+        run_id=f"bt_{target_cid}",
+        companies=[
+            BacktestCompanySpec(
+                company_id=target_cid,
+                sector=company_meta.sector,
+                sector_verified=True,
+                has_admitted_filing_fact=True,
+                has_admitted_narrative_fact=True,
+                has_material_contradiction=False,
+                judge_abstained=False,
+            )
+        ],
+        equity_bars=equity_bars,
+        calendar=bundle.calendar,
+        benchmark_bars=benchmark_bars,
+        benchmark_id=benchmark_id,
+        policy=policy,
+        data_mode="fixture",
+        reject_future=True,
+        is_synthetic=True,
+        fixture_label="FICTIONAL_FIXTURE",
+    )
+
+    cal_raw = cal_res.model_dump(mode="json")
+    baseline_compat = _with_metric_aliases(cal_raw.get("baseline"))
+    challenger_compat = _with_metric_aliases(cal_raw.get("challenger"))
+    cal_compat = {
+        **cal_raw,
+        "baseline": baseline_compat,
+        "challenger": challenger_compat,
+        "laplace_baseline": baseline_compat,
+        "shrunk_logit_challenger": challenger_compat,
+        "bins": (baseline_compat or {}).get("bins") or [],
+    }
+    bt_raw = bt_res.model_dump(mode="json")
+    bt_compat = {
+        **bt_raw,
+        "final_nav_paise": bt_raw.get("ending_nav_paise"),
+        "total_fees_paise": bt_raw.get("cumulative_fees_paise"),
+    }
+    return {
+        "company_id": target_cid,
+        "data_mode": "fixture",
+        "is_synthetic": True,
+        "fixture_label": "FICTIONAL_FIXTURE",
+        "calibration": cal_compat,
+        "backtest": bt_compat,
+    }

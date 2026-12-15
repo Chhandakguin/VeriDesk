@@ -56,8 +56,8 @@ def test_guest_and_legacy_sessions_and_auth_conflicts(tmp_path: Path) -> None:
             "filings": True,
             "claims": True,
             "ai": False,
-            "forecasts": False,
-            "backtests": False,
+            "forecasts": True,
+            "backtests": True,
         }
         assert rd["guest_sessions_enabled"] is True
 

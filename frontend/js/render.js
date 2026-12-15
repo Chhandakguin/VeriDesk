@@ -12,8 +12,12 @@ import {
   derivePositionWeight,
   extractBackendDurationSeconds,
   extractChallengeRecords,
+  extractMixedProviderFlag,
   extractPrimaryForecast,
+  formatCapabilityStatus,
+  formatClaimVerdict,
   formatEvidenceStatusLabel,
+  formatExecutionModeBadge,
   formatPolicyPercentage,
   formatReasonCode,
   formatRiskStateLabel,
@@ -25,6 +29,7 @@ import {
   isRunActive,
   mapBackendStageToIndex,
 } from './state.js';
+import { t } from './i18n.js';
 
 const INR_FORMATTER = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -188,6 +193,29 @@ export function renderProvenanceNotice(state) {
     } else {
       modelEl.textContent = '';
     }
+  }
+
+  renderReadinessCapabilities(state);
+}
+
+export function renderReadinessCapabilities(state) {
+  const bar = el('readiness-capabilities-bar');
+  if (!bar) return;
+  clearChildren(bar);
+
+  const caps = state.readiness?.capabilities;
+  if (!caps) {
+    bar.hidden = true;
+    return;
+  }
+
+  bar.hidden = false;
+  const items = formatCapabilityStatus(caps);
+  for (const item of items) {
+    const pill = document.createElement('span');
+    pill.className = item.enabled ? 'badge badge--ok' : 'badge badge--neutral';
+    pill.textContent = `${item.label}: ${item.enabled ? 'Ready' : 'Disabled'}`;
+    bar.appendChild(pill);
   }
 }
 
@@ -399,6 +427,68 @@ export function renderOverviewSnapshot(state) {
       : '—',
   );
   setText('ov-tel-elapsed', formatRunElapsed(state));
+  renderExecutionModeAndProvenance(run);
+}
+
+export function renderExecutionModeAndProvenance(run) {
+  if (!run) return;
+  const reqMode = run.requested_mode || run.manifest?.requested_mode || null;
+  const actMode = run.actual_mode !== undefined ? run.actual_mode : run.manifest?.actual_mode;
+  const info = formatExecutionModeBadge(reqMode, actMode, run.status);
+
+  if (el('ov-requested-mode')) {
+    setBadge('ov-requested-mode', `Requested: ${info.requestedLabel}`, 'neutral');
+  }
+  if (el('ov-actual-mode')) {
+    setBadge('ov-actual-mode', `Actual: ${info.actualLabel}`, info.variant);
+  }
+
+  const provenance = run.provenance || run.manifest?.provenance || {};
+  const mixed = extractMixedProviderFlag(provenance, run.usage);
+  const mixedEl = el('ov-mixed-provider-badge');
+  if (mixedEl) {
+    mixedEl.hidden = !mixed;
+    if (mixed) {
+      setBadge('ov-mixed-provider-badge', 'Mixed-provider execution', 'warn');
+    }
+  }
+
+  const tbody = el('ov-provenance-tbody');
+  if (tbody) {
+    clearChildren(tbody);
+    const calls = Array.isArray(provenance.calls) ? provenance.calls : [];
+    if (!calls.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'empty-cell';
+      td.textContent = 'No external AI provider calls recorded (offline/deterministic or replay).';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const c of calls) {
+        const tr = document.createElement('tr');
+        const tdRole = document.createElement('td');
+        tdRole.textContent = `${c.role || '—'} (${c.stage || '—'})`;
+        const tdProv = document.createElement('td');
+        tdProv.className = 'tech-mono';
+        tdProv.textContent = `${c.provider_id || '—'}${c.fallback_used ? ' [fallback]' : ''}`;
+        const tdModel = document.createElement('td');
+        tdModel.className = 'tech-mono';
+        tdModel.textContent = c.model_returned || c.model_requested || '—';
+        const tdStatus = document.createElement('td');
+        tdStatus.textContent = c.status || '—';
+        const tdTok = document.createElement('td');
+        tdTok.className = 'num';
+        tdTok.textContent = `${c.input_tokens ?? 0} / ${c.output_tokens ?? 0}`;
+        const tdLat = document.createElement('td');
+        tdLat.className = 'num';
+        tdLat.textContent = typeof c.latency_ms === 'number' ? `${Math.round(c.latency_ms)} ms` : '—';
+        tr.append(tdRole, tdProv, tdModel, tdStatus, tdTok, tdLat);
+        tbody.appendChild(tr);
+      }
+    }
+  }
 }
 
 function renderGlossary(glossary) {
@@ -1148,6 +1238,9 @@ export function renderResearchWorkspace(state, handlers) {
   renderCommitteeTab(state, handlers.onClaimClick);
   renderEvidenceTab(state, handlers.onInspectEvidence);
   renderPortfolioTab(state);
+  renderClaimVerifier(state, handlers);
+  renderFilingsExplorer(state, handlers);
+  renderCalibrationSection(state);
 
   const isBusy = state.uiState === 'queued' || state.uiState === 'running';
   const startBtn = el('primary-run-btn');
@@ -1164,6 +1257,635 @@ export function renderResearchWorkspace(state, handlers) {
   if (exportBtn) {
     exportBtn.disabled = !state.activeRunId || isBusy;
   }
+}
+
+/* ── Journey 1: Claim-First Verifier Renderer (5 Explicit States) ─────────── */
+
+function renderCitationCard(ref) {
+  const card = document.createElement('article');
+  card.className = 'sub-panel citation-card';
+
+  const head = document.createElement('div');
+  head.className = 'citation-head';
+
+  const metaLeft = document.createElement('div');
+  metaLeft.className = 'citation-badges';
+
+  const relBadge = document.createElement('span');
+  relBadge.className = ref.relationship === 'contradicts' ? 'badge badge--danger' : 'badge badge--ok';
+  relBadge.textContent = ref.relationship === 'contradicts' ? 'Contradicts' : 'Supports';
+  metaLeft.appendChild(relBadge);
+
+  if (ref.accounting_basis) {
+    const basisBadge = document.createElement('span');
+    basisBadge.className = 'badge badge--neutral';
+    basisBadge.textContent = ref.accounting_basis;
+    metaLeft.appendChild(basisBadge);
+  }
+
+  if (ref.unit) {
+    const unitBadge = document.createElement('span');
+    unitBadge.className = 'badge badge--neutral tech-mono';
+    unitBadge.textContent = ref.unit;
+    metaLeft.appendChild(unitBadge);
+  }
+
+  head.appendChild(metaLeft);
+
+  if (ref.source_id) {
+    const srcTag = document.createElement('span');
+    srcTag.className = 'body-subtle tech-mono';
+    srcTag.textContent = ref.source_id;
+    head.appendChild(srcTag);
+  }
+  card.appendChild(head);
+
+  if (ref.passage_locator) {
+    const loc = document.createElement('p');
+    loc.className = 'body-subtle';
+    loc.textContent = `Locator: ${ref.passage_locator}`;
+    card.appendChild(loc);
+  }
+
+  const excerpt = document.createElement('blockquote');
+  excerpt.className = 'excerpt-quote';
+  if (ref.excerpts_redacted) {
+    excerpt.textContent = 'Excerpt redacted by source rights policy (metadata & locator remain inspectable).';
+  } else {
+    excerpt.textContent = ref.permitted_excerpt || 'No verbatim excerpt provided.';
+  }
+  card.appendChild(excerpt);
+
+  const foot = document.createElement('div');
+  foot.className = 'citation-foot';
+
+  const times = [];
+  if (ref.published_at) times.push(`Published: ${ref.published_at}`);
+  if (ref.retrieved_at) times.push(`Retrieved: ${ref.retrieved_at}`);
+  if (ref.consolidation_scope) times.push(`Scope: ${ref.consolidation_scope}`);
+  if (times.length) {
+    const timeEl = document.createElement('p');
+    timeEl.className = 'body-subtle tech-mono';
+    timeEl.textContent = times.join(' · ');
+    foot.appendChild(timeEl);
+  }
+
+  if (ref.canonical_locator) {
+    if (isSafeHttpsUrl(ref.canonical_locator)) {
+      const link = document.createElement('a');
+      link.href = ref.canonical_locator;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'text-link body-subtle';
+      link.textContent = ref.canonical_locator;
+      foot.appendChild(link);
+    } else {
+      const locText = document.createElement('span');
+      locText.className = 'body-subtle tech-mono';
+      locText.textContent = ref.canonical_locator;
+      foot.appendChild(locText);
+    }
+  }
+
+  if (ref.attribution_text) {
+    const attr = document.createElement('p');
+    attr.className = 'body-subtle';
+    attr.textContent = ref.attribution_text;
+    foot.appendChild(attr);
+  }
+
+  card.appendChild(foot);
+  return card;
+}
+
+export function renderClaimVerifier(state, handlers = {}) {
+  const emptyEl = el('claim-empty');
+  const loadingEl = el('claim-loading');
+  const blockedEl = el('claim-blocked');
+  const failedEl = el('claim-failed');
+  const resultsEl = el('claim-results');
+  const submitBtn = el('claim-submit-btn');
+  const submitLabel = el('claim-submit-label');
+
+  if (!emptyEl && !loadingEl && !resultsEl) return;
+
+  const uiState = state.claimState || 'empty';
+  const isBusy = uiState === 'loading';
+
+  if (submitBtn) submitBtn.disabled = isBusy;
+  if (submitLabel) submitLabel.textContent = isBusy ? t('claim.verifying') : t('claim.submit');
+
+  if (emptyEl) emptyEl.hidden = uiState !== 'empty';
+  if (loadingEl) loadingEl.hidden = uiState !== 'loading';
+  if (blockedEl) blockedEl.hidden = uiState !== 'blocked';
+  if (failedEl) failedEl.hidden = uiState !== 'failed';
+  if (resultsEl) resultsEl.hidden = uiState !== 'completed';
+
+  if (uiState === 'blocked' && blockedEl) {
+    const err = state.claimError || {};
+    setText('claim-blocked-message', err.message || 'Verification is blocked by source rights or deployment policy.');
+    setText('claim-blocked-meta', err.code ? `Code: ${err.code}${err.requestId ? ` · Request: ${err.requestId}` : ''}` : '');
+    setText('claim-blocked-alt', t('claim.blocked_alt'));
+    return;
+  }
+
+  if (uiState === 'failed' && failedEl) {
+    const err = state.claimError || {};
+    setText('claim-failed-message', err.message || 'Claim verification could not complete.');
+    const metaParts = [];
+    if (err.code) metaParts.push(`Code: ${err.code}`);
+    if (err.requestId) metaParts.push(`Request: ${err.requestId}`);
+    setText('claim-failed-meta', metaParts.join(' · ') || '—');
+    const retryBtn = el('claim-retry-btn');
+    if (retryBtn) retryBtn.hidden = err.retryable !== true;
+    return;
+  }
+
+  if (uiState !== 'completed' || !state.claimResult) return;
+
+  const res = state.claimResult;
+  const verdictInfo = formatClaimVerdict(res.verdict);
+  setBadge('claim-verdict-badge', verdictInfo.label, verdictInfo.variant);
+  setText(
+    'claim-verdict-summary',
+    verdictInfo.key === 'unverified' ? t('claim.unverified_note') : verdictInfo.summary,
+  );
+  setText('claim-verification-id', res.verification_id || '—');
+  setText('claim-id-value', res.claim_id || '—');
+  setText('claim-normalized-prop', res.normalized_proposition || '—');
+
+  const modeInfo = formatExecutionModeBadge(res.requested_mode, res.actual_mode, res.status);
+  setBadge('claim-requested-mode', `Requested: ${modeInfo.requestedLabel}`, 'neutral');
+  setBadge('claim-actual-mode', `Actual: ${modeInfo.actualLabel}`, modeInfo.variant);
+
+  const mixedEl = el('claim-mixed-provider-badge');
+  const mixed = extractMixedProviderFlag(res.provenance, res.usage);
+  if (mixedEl) {
+    mixedEl.hidden = !mixed;
+    if (mixed) setBadge('claim-mixed-provider-badge', 'Mixed-provider execution', 'warn');
+  }
+
+  const replayBtn = el('claim-use-replay-btn');
+  if (replayBtn) {
+    replayBtn.hidden = !res.verification_id;
+    replayBtn.onclick = () => {
+      if (typeof handlers.onSelectClaimReplay === 'function') {
+        handlers.onSelectClaimReplay(res.verification_id);
+      }
+    };
+  }
+
+  const reasonsList = el('claim-reasons-list');
+  if (reasonsList) {
+    clearChildren(reasonsList);
+    const reasons = Array.isArray(res.reasons) && res.reasons.length ? res.reasons : ['No detailed reason returned.'];
+    for (const r of reasons) {
+      const li = document.createElement('li');
+      li.textContent = formatReasonCode(r);
+      reasonsList.appendChild(li);
+    }
+  }
+
+  const limList = el('claim-limitations-list');
+  if (limList) {
+    clearChildren(limList);
+    const lims = Array.isArray(res.limitations) && res.limitations.length ? res.limitations : ['None reported.'];
+    for (const l of lims) {
+      const li = document.createElement('li');
+      li.textContent = l;
+      limList.appendChild(li);
+    }
+  }
+
+  const subWrap = el('claim-subclaims-wrap');
+  const subContainer = el('claim-subclaims-list');
+  const subClaims = Array.isArray(res.sub_claims) ? res.sub_claims : [];
+  if (subWrap && subContainer) {
+    clearChildren(subContainer);
+    subWrap.hidden = subClaims.length === 0;
+    for (const sc of subClaims) {
+      const scCard = document.createElement('div');
+      scCard.className = 'sub-panel subclaim-card';
+
+      const scHead = document.createElement('div');
+      scHead.className = 'citation-head';
+      const scVerdict = formatClaimVerdict(sc.verdict);
+      const scBadge = document.createElement('span');
+      scBadge.className = `badge badge--${scVerdict.variant}`;
+      scBadge.textContent = scVerdict.label;
+      const scId = document.createElement('span');
+      scId.className = 'body-subtle tech-mono';
+      scId.textContent = sc.claim_id || '—';
+      scHead.append(scBadge, scId);
+      scCard.appendChild(scHead);
+
+      const prop = document.createElement('p');
+      prop.className = 'body-copy';
+      prop.textContent = sc.normalized_proposition || '—';
+      scCard.appendChild(prop);
+
+      if (Array.isArray(sc.reasons) && sc.reasons.length) {
+        const reasonP = document.createElement('p');
+        reasonP.className = 'body-subtle';
+        reasonP.textContent = sc.reasons.map((r) => formatReasonCode(r)).join(' · ');
+        scCard.appendChild(reasonP);
+      }
+      if (Array.isArray(sc.evidence_refs) && sc.evidence_refs.length) {
+        for (const ref of sc.evidence_refs) {
+          scCard.appendChild(renderCitationCard(ref));
+        }
+      }
+      subContainer.appendChild(scCard);
+    }
+  }
+
+  const refsContainer = el('claim-evidence-refs');
+  if (refsContainer) {
+    clearChildren(refsContainer);
+    const refs = Array.isArray(res.evidence_refs) ? res.evidence_refs : [];
+    if (!refs.length) {
+      const p = document.createElement('p');
+      p.className = 'body-subtle';
+      p.textContent =
+        verdictInfo.key === 'unverified'
+          ? 'No admitted source citations matched this claim (unverified due to missing evidence, not contradicted).'
+          : 'No evidence citations attached.';
+      refsContainer.appendChild(p);
+    } else {
+      for (const ref of refs) {
+        refsContainer.appendChild(renderCitationCard(ref));
+      }
+    }
+  }
+
+  const provList = el('claim-provenance-calls');
+  if (provList) {
+    clearChildren(provList);
+    const calls = Array.isArray(res.provenance?.calls) ? res.provenance.calls : [];
+    if (!calls.length) {
+      const p = document.createElement('p');
+      p.className = 'body-subtle';
+      p.textContent = 'Zero external AI provider calls (deterministic verification or pinned replay).';
+      provList.appendChild(p);
+    } else {
+      for (const c of calls) {
+        const p = document.createElement('p');
+        p.className = 'body-subtle tech-mono';
+        p.textContent = `${c.provider_id || '—'} · ${c.model_returned || c.model_requested || '—'} · ${c.status || '—'}${c.fallback_used ? ' (fallback)' : ''} · ${c.input_tokens ?? 0} in / ${c.output_tokens ?? 0} out`;
+        provList.appendChild(p);
+      }
+    }
+  }
+}
+
+/* ── Journey 2: Real SEC EDGAR Bank Filings Explorer ──────────────────────── */
+
+export function renderFilingsExplorer(state, handlers = {}) {
+  const emptyEl = el('filings-empty');
+  const loadingEl = el('filings-loading');
+  const blockedEl = el('filings-blocked');
+  const failedEl = el('filings-failed');
+  const contentEl = el('filings-content');
+
+  if (!emptyEl && !loadingEl && !contentEl) return;
+
+  const uiState = state.filingsState || 'empty';
+  if (emptyEl) emptyEl.hidden = uiState !== 'empty';
+  if (loadingEl) loadingEl.hidden = uiState !== 'loading';
+  if (blockedEl) blockedEl.hidden = uiState !== 'blocked';
+  if (failedEl) failedEl.hidden = uiState !== 'failed';
+  if (contentEl) contentEl.hidden = uiState !== 'completed';
+
+  if (uiState === 'blocked' && blockedEl) {
+    const err = state.filingsError || {};
+    setText('filings-blocked-message', err.message || 'EDGAR filings display is blocked by current source rights policy.');
+    setText('filings-blocked-meta', err.code ? `Code: ${err.code}` : '');
+    return;
+  }
+
+  if (uiState === 'failed' && failedEl) {
+    const err = state.filingsError || {};
+    setText('filings-failed-message', err.message || 'Unable to load EDGAR filings.');
+    setText('filings-failed-meta', err.code ? `Code: ${err.code}${err.requestId ? ` · Request: ${err.requestId}` : ''}` : '');
+    const retryBtn = el('filings-retry-btn');
+    if (retryBtn) retryBtn.hidden = err.retryable !== true;
+    return;
+  }
+
+  if (uiState !== 'completed' || !state.filingsData) return;
+
+  const data = state.filingsData;
+  if (String(data.rights_display || '').toLowerCase() === 'denied') {
+    if (contentEl) contentEl.hidden = true;
+    if (blockedEl) {
+      blockedEl.hidden = false;
+      setText('filings-blocked-message', `Source '${data.source_id || 'sec_edgar'}' display is denied by current rights policy.`);
+      setText('filings-blocked-meta', 'Code: SOURCE_RIGHTS_DENIED');
+    }
+    return;
+  }
+
+  const exportDenied = String(data.rights_export || '').toLowerCase() === 'denied';
+  setBadge(
+    'filings-rights-badge',
+    `Display: ${data.rights_display || 'allowed'} · Export: ${data.rights_export || 'allowed'}`,
+    exportDenied ? 'warn' : 'ok',
+  );
+  const redactNotice = el('filings-redacted-notice');
+  if (redactNotice) redactNotice.hidden = !data.excerpts_redacted;
+
+  const grid = el('filings-companies-grid');
+  const unverifiedList = el('filings-unverified-list');
+  const unverifiedSection = el('filings-unverified-section');
+  if (!grid) return;
+  clearChildren(grid);
+  if (unverifiedList) clearChildren(unverifiedList);
+
+  const companies = Array.isArray(data.companies) ? data.companies : [];
+  let unverifiedCount = 0;
+
+  for (const co of companies) {
+    const card = document.createElement('article');
+    card.className = 'panel';
+
+    const header = document.createElement('header');
+    header.className = 'panel-header';
+
+    const titleWrap = document.createElement('div');
+    const title = document.createElement('h3');
+    title.className = 'panel-title';
+    title.textContent = `${co.ticker || co.company_id} — ${co.name || co.company_id}`;
+    const sub = document.createElement('p');
+    sub.className = 'panel-subtitle tech-mono';
+    sub.textContent = `CIK ${co.cik || '—'} · Accession ${co.accession_number || '—'} · Filed ${co.filing_date || '—'} · Period end ${co.period_end || '—'}`;
+    titleWrap.append(title, sub);
+
+    const basisBadge = document.createElement('span');
+    basisBadge.className = 'badge badge--ok';
+    basisBadge.textContent = `${co.accounting_basis || '—'} · ${co.consolidation_scope || 'Consolidated'}`;
+
+    header.append(titleWrap, basisBadge);
+    card.appendChild(header);
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'filings-meta-row';
+    if (co.acceptance_datetime) {
+      const acc = document.createElement('span');
+      acc.className = 'body-subtle tech-mono';
+      acc.textContent = `SEC Acceptance: ${co.acceptance_datetime}`;
+      metaRow.appendChild(acc);
+    }
+    if (co.canonical_locator && isSafeHttpsUrl(co.canonical_locator)) {
+      const link = document.createElement('a');
+      link.href = co.canonical_locator;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'text-link body-subtle';
+      link.textContent = 'View Form 20-F on SEC.gov';
+      metaRow.appendChild(link);
+    }
+    card.appendChild(metaRow);
+
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'table-wrap';
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    table.setAttribute('aria-label', `${co.company_id} verified metrics`);
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    for (const col of ['Metric', 'Verified Value', 'Passage Locator', 'Action']) {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = col;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    const verified = Array.isArray(co.verified_metrics) ? co.verified_metrics : [];
+    for (const m of verified) {
+      const tr = document.createElement('tr');
+
+      const tdLabel = document.createElement('td');
+      const strongLabel = document.createElement('div');
+      strongLabel.textContent = m.label || m.metric_id;
+      const periodSub = document.createElement('div');
+      periodSub.className = 'body-subtle tech-mono';
+      periodSub.textContent = `${m.period || 'FY2026'} · ${m.metric_id || ''}`;
+      tdLabel.append(strongLabel, periodSub);
+
+      const tdVal = document.createElement('td');
+      tdVal.className = 'num tech-mono';
+      tdVal.textContent = `${m.value ?? '—'} ${m.unit || ''}`.trim();
+
+      const tdLoc = document.createElement('td');
+      const locDiv = document.createElement('div');
+      locDiv.className = 'body-subtle';
+      locDiv.textContent = m.passage_locator || '—';
+      tdLoc.appendChild(locDiv);
+      if (m.permitted_excerpt && !data.excerpts_redacted) {
+        const exc = document.createElement('div');
+        exc.className = 'body-subtle tech-mono mt-1';
+        exc.textContent = m.permitted_excerpt;
+        tdLoc.appendChild(exc);
+      }
+
+      const tdAct = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-outline btn-sm';
+      btn.textContent = 'Verify claim';
+      btn.addEventListener('click', () => {
+        if (typeof handlers.onPrefillClaimFromMetric === 'function') {
+          handlers.onPrefillClaimFromMetric(co, m);
+        }
+      });
+      tdAct.appendChild(btn);
+
+      tr.append(tdLabel, tdVal, tdLoc, tdAct);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    card.appendChild(tableWrap);
+    grid.appendChild(card);
+
+    const unverified = Array.isArray(co.unverified_metrics) ? co.unverified_metrics : [];
+    for (const u of unverified) {
+      unverifiedCount += 1;
+      if (unverifiedList) {
+        const li = document.createElement('li');
+        li.textContent = `${co.company_id} · ${u.label || u.metric_id || 'metric'}: ${formatReasonCode(u.reason || u.status || 'Unverified — excluded from verified facts.')}`;
+        unverifiedList.appendChild(li);
+      }
+    }
+  }
+
+  if (unverifiedSection) {
+    unverifiedSection.hidden = unverifiedCount === 0;
+  }
+}
+
+/* ── Journey 3: Walk-Forward Calibration & Synthetic Paper Backtest ───────── */
+
+export function renderCalibrationSection(state) {
+  const loadingEl = el('cal-loading');
+  const blockedEl = el('cal-blocked');
+  const failedEl = el('cal-failed');
+  const contentEl = el('cal-content');
+  const emptyEl = el('cal-empty');
+
+  if (!contentEl && !loadingEl && !emptyEl) return;
+
+  const runCal = state.activeRun?.manifest?.calibration_summary || null;
+  const runBt = state.activeRun?.manifest?.backtest_summary || null;
+  const calData =
+    state.calibrationData ||
+    (runCal || runBt
+      ? {
+          is_synthetic: true,
+          fixture_label: 'FICTIONAL_FIXTURE',
+          calibration: runCal,
+          backtest: runBt,
+        }
+      : null);
+
+  const uiState = calData && state.calibrationState !== 'loading' ? 'completed' : state.calibrationState || 'empty';
+
+  if (emptyEl) emptyEl.hidden = uiState !== 'empty';
+  if (loadingEl) loadingEl.hidden = uiState !== 'loading';
+  if (blockedEl) blockedEl.hidden = uiState !== 'blocked';
+  if (failedEl) failedEl.hidden = uiState !== 'failed';
+  if (contentEl) contentEl.hidden = uiState !== 'completed';
+
+  if (uiState === 'blocked' && blockedEl) {
+    setText('cal-blocked-message', state.calibrationError?.message || 'Calibration view is blocked by rights policy.');
+    return;
+  }
+  if (uiState === 'failed' && failedEl) {
+    setText('cal-failed-message', state.calibrationError?.message || 'Unable to load synthetic calibration data.');
+    const retryBtn = el('cal-retry-btn');
+    if (retryBtn) retryBtn.hidden = state.calibrationError?.retryable !== true;
+    return;
+  }
+  if (uiState !== 'completed' || !calData) return;
+
+  setBadge(
+    'cal-synthetic-badge',
+    calData.fixture_label ? `${calData.fixture_label} — ${t('calibration.badge')}` : t('calibration.badge'),
+    'warn',
+  );
+
+  const cal = calData.calibration || calData.walk_forward || calData;
+  const laplace = cal?.laplace_baseline || cal?.baseline || null;
+  const challenger = cal?.shrunk_logit_challenger || cal?.challenger || null;
+
+  const computeEce = (m) => {
+    if (!m) return null;
+    if (m.ece != null) return Number(m.ece);
+    const list = m.calibration_bins || m.bins || [];
+    const total = list.reduce((acc, item) => acc + Number(item.count || 0), 0);
+    if (total <= 0) return null;
+    let ece = 0;
+    for (const item of list) {
+      const cnt = Number(item.count || 0);
+      const mp = item.predicted_mean ?? item.mean_pred;
+      const er = item.empirical_rate ?? item.observed_freq;
+      if (cnt > 0 && mp != null && er != null) {
+        ece += (cnt / total) * Math.abs(Number(mp) - Number(er));
+      }
+    }
+    return ece;
+  };
+
+  const lapN = laplace?.n ?? laplace?.sample_count ?? '—';
+  const chN = challenger?.n ?? challenger?.sample_count ?? '—';
+  const lapEce = computeEce(laplace);
+  const chEce = computeEce(challenger);
+
+  setText(
+    'cal-laplace-brier',
+    laplace?.brier_score != null ? `${Number(laplace.brier_score).toFixed(4)} (n=${lapN})` : '—',
+  );
+  setText(
+    'cal-laplace-ece',
+    lapEce != null ? lapEce.toFixed(4) : '—',
+  );
+  setText(
+    'cal-challenger-brier',
+    challenger?.brier_score != null ? `${Number(challenger.brier_score).toFixed(4)} (n=${chN})` : '—',
+  );
+  setText(
+    'cal-challenger-ece',
+    chEce != null ? chEce.toFixed(4) : '—',
+  );
+
+  const binsTbody = el('cal-bins-tbody');
+  if (binsTbody) {
+    clearChildren(binsTbody);
+    const bins = Array.isArray(cal?.bins)
+      ? cal.bins
+      : Array.isArray(cal?.calibration_bins)
+        ? cal.calibration_bins
+        : Array.isArray(laplace?.calibration_bins)
+          ? laplace.calibration_bins
+          : Array.isArray(laplace?.bins)
+            ? laplace.bins
+            : [];
+    if (!bins.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'empty-cell';
+      td.textContent =
+        cal?.status === 'abstained' && cal?.abstain_reason
+          ? `Calibration abstained: ${cal.abstain_reason}`
+          : 'No reliability bins returned.';
+      tr.appendChild(td);
+      binsTbody.appendChild(tr);
+    } else {
+      for (const b of bins) {
+        const tr = document.createElement('tr');
+        const tdRange = document.createElement('td');
+        tdRange.className = 'tech-mono';
+        tdRange.textContent = b.bin_range || b.bin_label || `${b.lower ?? '0'}–${b.upper ?? '1'}`;
+        const tdCount = document.createElement('td');
+        tdCount.className = 'num';
+        tdCount.textContent = b.count != null ? String(b.count) : '—';
+        const tdPred = document.createElement('td');
+        tdPred.className = 'num';
+        const predMean = b.predicted_mean ?? b.mean_pred;
+        tdPred.textContent = predMean != null ? formatPercent(Number(predMean)) : '—';
+        const tdEmp = document.createElement('td');
+        tdEmp.className = 'num';
+        const empRate = b.empirical_rate ?? b.observed_freq;
+        tdEmp.textContent = empRate != null ? formatPercent(Number(empRate)) : '—';
+        tr.append(tdRange, tdCount, tdPred, tdEmp);
+        binsTbody.appendChild(tr);
+      }
+    }
+  }
+
+  const bt = calData.backtest || calData.paper_backtest || null;
+  const finalNav = bt?.final_nav_paise ?? bt?.ending_nav_paise;
+  const totalFees = bt?.total_fees_paise ?? bt?.cumulative_fees_paise;
+  setText('bt-start-nav', bt?.starting_nav_paise != null ? formatPaise(bt.starting_nav_paise) : '₹1,00,000.00');
+  setText('bt-final-nav', finalNav != null ? formatPaise(finalNav) : '—');
+  setText('bt-fees', totalFees != null ? formatPaise(totalFees) : '—');
+  setText(
+    'bt-port-return',
+    bt?.portfolio_total_return != null ? formatPercent(Number(bt.portfolio_total_return)) : '—',
+  );
+  setText(
+    'bt-bench-return',
+    bt?.benchmark_total_return != null ? formatPercent(Number(bt.benchmark_total_return)) : '—',
+  );
+  setText(
+    'bt-max-dd',
+    bt?.max_drawdown != null ? formatPercent(Number(bt.max_drawdown)) : '—',
+  );
 }
 
 /* ── Market Shock Laboratory Renderer ─────────────────────────────────────── */

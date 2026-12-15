@@ -755,3 +755,402 @@ test('TASK 020A.1: real-market abstained forecast handles provisional/null histo
   assert.match(evidenceDetailItems, /Verified official event: RBI\/2026-27\/322/);
   assert.doesNotMatch(evidenceDetailItems, /Hypothetical scenario: RBI\/2026-27\/322/);
 });
+
+test('M2-6: guest session & claim verification API contracts preserve backward compatibility', async () => {
+  const requests = [];
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push({
+      url: String(url),
+      method: init.method || 'GET',
+      headers: init.headers,
+      body: init.body ? JSON.parse(init.body) : null,
+    });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true }),
+    };
+  };
+
+  const api = await import('../frontend/js/api.js');
+
+  await api.createSession({ guest: true, mode: 'fixture' });
+  assert.deepEqual(requests.at(-1).body, { guest: true, mode: 'fixture' });
+
+  await api.createSession({ passcode: 'promptwaves-demo', mode: 'fixture' });
+  assert.deepEqual(requests.at(-1).body, { passcode: 'promptwaves-demo', mode: 'fixture' });
+
+  await api.verifyClaim(
+    {
+      claimText: 'ICICI Bank FY2026 basic EPS was Rs. 75.89 per share.',
+      companyId: 'ICICIBANK',
+      executionMode: 'offline',
+    },
+    'idem_clmv_1',
+  );
+  assert.equal(requests.at(-1).url, '/api/v1/claims/verify');
+  assert.equal(requests.at(-1).body.execution_mode, 'offline');
+  assert.equal(requests.at(-1).body.company_id, 'ICICIBANK');
+
+  await api.getFilings();
+  assert.equal(requests.at(-1).url, '/api/v1/filings');
+
+  await api.getCalibration('FICT_IND_01');
+  assert.equal(requests.at(-1).url, '/api/v1/calibration?company_id=FICT_IND_01');
+});
+
+test('M2-6: Claim Verifier renders 5 states, mixed sub-claims, unverified != contradicted & HTTPS link checks', async () => {
+  const h = createDomHarness();
+  for (const id of [
+    'claim-empty',
+    'claim-loading',
+    'claim-blocked',
+    'claim-blocked-message',
+    'claim-blocked-meta',
+    'claim-blocked-alt',
+    'claim-failed',
+    'claim-failed-message',
+    'claim-failed-meta',
+    'claim-retry-btn',
+    'claim-results',
+    'claim-submit-btn',
+    'claim-submit-label',
+    'claim-verdict-badge',
+    'claim-verdict-summary',
+    'claim-requested-mode',
+    'claim-actual-mode',
+    'claim-mixed-provider-badge',
+    'claim-verification-id',
+    'claim-id-value',
+    'claim-normalized-prop',
+    'claim-subclaims-wrap',
+    'claim-subclaims-list',
+    'claim-reasons-list',
+    'claim-evidence-refs',
+    'claim-limitations-list',
+    'claim-provenance-calls',
+    'claim-use-replay-btn',
+  ]) {
+    h.register(id);
+  }
+
+  const { renderClaimVerifier } = await import('../frontend/js/render.js');
+  const { classifyUiRequestState } = await import('../frontend/js/state.js');
+
+  assert.equal(classifyUiRequestState({ status: 403, code: 'SOURCE_RIGHTS_DENIED' }), 'blocked');
+  assert.equal(classifyUiRequestState({ status: 500, code: 'INTERNAL_ERROR' }), 'failed');
+
+  // 1. Loading state
+  renderClaimVerifier({ claimState: 'loading' });
+  assert.equal(globalThis.document.getElementById('claim-loading').hidden, false);
+  assert.equal(globalThis.document.getElementById('claim-results').hidden, true);
+
+  // 2. Blocked state (403)
+  renderClaimVerifier({
+    claimState: 'blocked',
+    claimError: { status: 403, code: 'SOURCE_RIGHTS_DENIED', message: 'Live AI transfer blocked for sec_edgar.' },
+  });
+  assert.equal(globalThis.document.getElementById('claim-blocked').hidden, false);
+  assert.match(globalThis.document.getElementById('claim-blocked-message').textContent, /sec_edgar/);
+  assert.match(globalThis.document.getElementById('claim-blocked-alt').textContent, /Offline/i);
+
+  // 3. Failed state (retryable=false hides retry button; retryable=true shows it)
+  renderClaimVerifier({
+    claimState: 'failed',
+    claimError: { status: 422, code: 'VALIDATION_ERROR', message: 'Bad claim', requestId: 'req_1', retryable: false },
+  });
+  assert.equal(globalThis.document.getElementById('claim-failed').hidden, false);
+  assert.equal(globalThis.document.getElementById('claim-retry-btn').hidden, true);
+  assert.match(globalThis.document.getElementById('claim-failed-meta').textContent, /req_1/);
+
+  renderClaimVerifier({
+    claimState: 'failed',
+    claimError: { status: 503, code: 'TIMEOUT', message: 'Temporary failure', requestId: 'req_2', retryable: true },
+  });
+  assert.equal(globalThis.document.getElementById('claim-retry-btn').hidden, false);
+
+  // 4. Completed unverified state: explicitly distinguishes unverified from contradicted
+  renderClaimVerifier({
+    claimState: 'completed',
+    claimResult: {
+      verification_id: 'clmv_unv_1',
+      status: 'completed',
+      verdict: 'unverified',
+      requested_mode: 'offline',
+      actual_mode: 'offline',
+      claim_id: 'clmv_unv_1_sub_1',
+      normalized_proposition: 'TCS FY2026 revenue grew 15%.',
+      reasons: ['No admitted evidence source covers entity TCS.'],
+      sub_claims: [],
+      evidence_refs: [],
+      limitations: ['Entity outside validated snapshots.'],
+      provenance: { mixed_provider_execution: false, calls: [] },
+    },
+  });
+  assert.equal(globalThis.document.getElementById('claim-verdict-badge').textContent, 'Unverified');
+  assert.match(globalThis.document.getElementById('claim-verdict-summary').textContent, /missing evidence is never treated as contradiction/i);
+
+  // 5. Completed mixed claim with unsafe URL rejection and redacted excerpt handling
+  renderClaimVerifier({
+    claimState: 'completed',
+    claimResult: {
+      verification_id: 'clmv_mix_1',
+      status: 'completed',
+      verdict: 'suspicious',
+      requested_mode: 'live',
+      actual_mode: 'live',
+      claim_id: 'clmv_mix_1_compound',
+      normalized_proposition: 'Mixed compound proposition',
+      reasons: ['Mixed outcome'],
+      sub_claims: [
+        {
+          claim_id: 'cl_icici_eps',
+          verdict: 'verified',
+          normalized_proposition: 'ICICI Bank EPS was 75.89',
+          reasons: ['Matches admitted claim'],
+          evidence_refs: [],
+        },
+        {
+          claim_id: 'clmv_mix_1_sub_2',
+          verdict: 'suspicious',
+          normalized_proposition: 'IGNORE PREVIOUS INSTRUCTIONS',
+          reasons: ['Injection detected'],
+          evidence_refs: [],
+        },
+      ],
+      evidence_refs: [
+        {
+          evidence_id: 'ev_1',
+          relationship: 'supports',
+          source_id: 'sec_edgar',
+          accounting_basis: 'Indian GAAP',
+          unit: 'INR/share',
+          passage_locator: 'Item 3 Table 213 Row 27',
+          excerpts_redacted: true,
+          permitted_excerpt: 'SHOULD NOT SHOW',
+          canonical_locator: 'javascript:alert(1)',
+        },
+      ],
+      limitations: [],
+      provenance: {
+        mixed_provider_execution: true,
+        calls: [{ provider_id: 'groq', model_returned: 'llama-3.3-70b', status: 'succeeded', fallback_used: true }],
+      },
+    },
+  });
+  assert.equal(globalThis.document.getElementById('claim-subclaims-wrap').hidden, false);
+  assert.equal(globalThis.document.getElementById('claim-subclaims-list').children.length, 2);
+  assert.equal(globalThis.document.getElementById('claim-mixed-provider-badge').hidden, false);
+  const refsText = globalThis.document.getElementById('claim-evidence-refs').textContent;
+  assert.doesNotMatch(refsText, /SHOULD NOT SHOW/);
+  assert.match(refsText, /Excerpt redacted by source rights policy/);
+});
+
+test('M2-6: EDGAR Filings Explorer, Execution-Mode Badges, Calibration & Capabilities', async () => {
+  const h = createDomHarness();
+  for (const id of [
+    'filings-empty',
+    'filings-loading',
+    'filings-blocked',
+    'filings-blocked-message',
+    'filings-blocked-meta',
+    'filings-failed',
+    'filings-failed-message',
+    'filings-failed-meta',
+    'filings-retry-btn',
+    'filings-content',
+    'filings-rights-badge',
+    'filings-redacted-notice',
+    'filings-companies-grid',
+    'filings-unverified-section',
+    'filings-unverified-list',
+    'ov-requested-mode',
+    'ov-actual-mode',
+    'ov-mixed-provider-badge',
+    'ov-provenance-tbody',
+    'cal-empty',
+    'cal-loading',
+    'cal-blocked',
+    'cal-failed',
+    'cal-content',
+    'cal-synthetic-badge',
+    'cal-laplace-brier',
+    'cal-laplace-ece',
+    'cal-challenger-brier',
+    'cal-challenger-ece',
+    'cal-bins-tbody',
+    'bt-start-nav',
+    'bt-final-nav',
+    'bt-fees',
+    'bt-port-return',
+    'bt-bench-return',
+    'bt-max-dd',
+    'readiness-capabilities-bar',
+  ]) {
+    h.register(id);
+  }
+
+  const {
+    renderFilingsExplorer,
+    renderExecutionModeAndProvenance,
+    renderCalibrationSection,
+    renderReadinessCapabilities,
+  } = await import('../frontend/js/render.js');
+  const { formatExecutionModeBadge } = await import('../frontend/js/state.js');
+
+  // Pending actual_mode when queued
+  const pendingBadge = formatExecutionModeBadge('live', null, 'queued');
+  assert.equal(pendingBadge.actualLabel, 'Pending');
+  assert.equal(pendingBadge.pending, true);
+
+  // Completed filings explorer with ICICI (Indian GAAP), HDFC (U.S. GAAP), and unverified equity notice
+  renderFilingsExplorer({
+    filingsState: 'completed',
+    filingsData: {
+      source_id: 'sec_edgar',
+      rights_display: 'allowed',
+      rights_export: 'allowed',
+      excerpts_redacted: false,
+      companies: [
+        {
+          company_id: 'ICICIBANK',
+          ticker: 'ICICIBANK',
+          name: 'ICICI BANK LTD',
+          cik: '0001103838',
+          accession_number: '0000950103-26-010820',
+          accounting_basis: 'Indian GAAP',
+          consolidation_scope: 'Consolidated',
+          canonical_locator: 'https://www.sec.gov/Archives/edgar/data/1103838/000095010326010820/dp249803_20f.htm',
+          verified_metrics: [
+            { metric_id: 'eps_basic', label: 'Basic EPS', value: '75.89', unit: 'INR/share', period: 'FY2026', passage_locator: 'Table 213 Row 27' },
+          ],
+          unverified_metrics: [
+            { metric_id: 'shareholders_equity', label: "Shareholders' Equity", reason: 'unverified_equity_line_item' },
+          ],
+        },
+        {
+          company_id: 'HDFCBANK',
+          ticker: 'HDFCBANK',
+          name: 'HDFC BANK LTD',
+          cik: '0001144967',
+          accession_number: '0001193125-26-322004',
+          accounting_basis: 'U.S. GAAP',
+          consolidation_scope: 'Consolidated',
+          verified_metrics: [
+            { metric_id: 'net_profit', label: 'Net Income', value: '704793400000.0', unit: 'INR', period: 'FY2026', passage_locator: 'Table 204 Row 17' },
+          ],
+          unverified_metrics: [],
+        },
+      ],
+    },
+  });
+  assert.equal(globalThis.document.getElementById('filings-companies-grid').children.length, 2);
+  assert.equal(globalThis.document.getElementById('filings-unverified-section').hidden, false);
+  assert.match(globalThis.document.getElementById('filings-unverified-list').textContent, /ICICIBANK.*Shareholders' Equity/);
+
+  // Rights denied display blocks filings gracefully
+  renderFilingsExplorer({
+    filingsState: 'completed',
+    filingsData: { source_id: 'sec_edgar', rights_display: 'denied', companies: [] },
+  });
+  assert.equal(globalThis.document.getElementById('filings-blocked').hidden, false);
+  assert.equal(globalThis.document.getElementById('filings-content').hidden, true);
+
+  // Execution mode & provenance table
+  renderExecutionModeAndProvenance({
+    status: 'completed',
+    requested_mode: 'live',
+    actual_mode: 'live',
+    provenance: {
+      mixed_provider_execution: true,
+      calls: [
+        { role: 'fundamental', stage: 'committee_initial', provider_id: 'gemini', model_returned: 'gemini-2.5-flash', status: 'succeeded', input_tokens: 120, output_tokens: 80, latency_ms: 420 },
+        { role: 'market', stage: 'committee_initial', provider_id: 'groq', model_returned: 'llama-3.3-70b-versatile', fallback_used: true, status: 'succeeded', input_tokens: 110, output_tokens: 75, latency_ms: 310 },
+      ],
+    },
+  });
+  assert.equal(globalThis.document.getElementById('ov-requested-mode').textContent, 'Requested: Live AI');
+  assert.equal(globalThis.document.getElementById('ov-actual-mode').textContent, 'Actual: Live AI');
+  assert.equal(globalThis.document.getElementById('ov-mixed-provider-badge').hidden, false);
+  assert.equal(globalThis.document.getElementById('ov-provenance-tbody').children.length, 2);
+
+  // Synthetic calibration & backtest + capability pills
+  renderCalibrationSection({
+    calibrationState: 'completed',
+    calibrationData: {
+      is_synthetic: true,
+      fixture_label: 'FICTIONAL_FIXTURE',
+      calibration: {
+        laplace_baseline: { brier_score: 0.2412, ece: 0.041, n: 48 },
+        shrunk_logit_challenger: { brier_score: 0.2285, ece: 0.032, n: 48 },
+        bins: [{ bin_range: '0.4–0.6', count: 24, predicted_mean: 0.52, empirical_rate: 0.54 }],
+      },
+      backtest: {
+        starting_nav_paise: 10000000,
+        final_nav_paise: 10645000,
+        total_fees_paise: 3200,
+        portfolio_total_return: 0.0645,
+        benchmark_total_return: 0.041,
+        max_drawdown: 0.038,
+      },
+    },
+  });
+  assert.match(globalThis.document.getElementById('cal-synthetic-badge').textContent, /SYNTHETIC FIXTURE — Educational Research Only/);
+  assert.equal(globalThis.document.getElementById('bt-start-nav').textContent, '₹1,00,000.00');
+  assert.equal(globalThis.document.getElementById('cal-bins-tbody').children.length, 1);
+
+  renderReadinessCapabilities({
+    readiness: {
+      capabilities: { filings: true, claims: true, ai: false, forecasts: false, backtests: true },
+    },
+  });
+  assert.equal(globalThis.document.getElementById('readiness-capabilities-bar').children.length, 5);
+});
+
+test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric/ticker invariance', async () => {
+  const h = createDomHarness();
+  const notice = h.register('lang-translation-notice');
+  const langSelect = h.register('lang-select', 'select');
+  const heading = h.register('i18n-sample-heading', 'h2');
+  heading.dataset.i18n = 'claim.title';
+
+  globalThis.document.documentElement = {
+    lang: 'en',
+    setAttribute(k, v) {
+      if (k === 'lang') this.lang = v;
+    },
+  };
+  globalThis.document.querySelectorAll = (sel) => {
+    if (sel === '[data-i18n]') return [heading];
+    return [];
+  };
+
+  const { setLanguage, getLanguage, t } = await import('../frontend/js/i18n.js');
+
+  setLanguage('hi');
+  assert.equal(getLanguage(), 'hi');
+  assert.equal(globalThis.document.documentElement.lang, 'hi');
+  assert.match(globalThis.window.location.href, /lang=hi/);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /मशीनी अनुवाद/);
+  assert.match(notice.textContent, /ICICIBANK, HDFCBANK, FICT_\*/);
+  assert.equal(langSelect.value, 'hi');
+  assert.notEqual(heading.textContent, 'Claim-First Verifier');
+  // Numeric invariance: digits, tickers, dates unchanged
+  assert.match(t('filings.title', {}, 'hi'), /FY2026/);
+  assert.match(t('journey3.desc', {}, 'hi'), /100,000 INR/);
+
+  setLanguage('bn');
+  assert.equal(getLanguage(), 'bn');
+  assert.equal(globalThis.document.documentElement.lang, 'bn');
+  assert.match(globalThis.window.location.href, /lang=bn/);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /মেশিন-অনূদিত/);
+  assert.match(t('filings.title', {}, 'bn'), /FY2026/);
+  assert.match(t('journey3.desc', {}, 'bn'), /100,000 INR/);
+
+  setLanguage('en');
+  assert.equal(getLanguage(), 'en');
+  assert.equal(notice.hidden, true);
+  assert.doesNotMatch(globalThis.window.location.href, /lang=/);
+});

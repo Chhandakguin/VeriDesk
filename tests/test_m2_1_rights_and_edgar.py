@@ -170,8 +170,8 @@ def test_registry_propagates_to_worker_and_readiness(tmp_path: Path) -> None:
         assert rd["real_mode_available"] is False
         assert rd["capabilities"]["filings"] is True
         assert rd["capabilities"]["ai"] is False
-        assert rd["capabilities"]["forecasts"] is False
-        assert rd["capabilities"]["backtests"] is False
+        assert rd["capabilities"]["forecasts"] is True
+        assert rd["capabilities"]["backtests"] is True
 
         # Mutate app.state.register after app creation -> worker must see revocation immediately
         client.app.state.register = _register_with_fixture_perms(storage="denied")

@@ -11,16 +11,22 @@ import {
   ApiError,
   createIdempotencyKey,
   createRun,
+  createSession,
+  getCalibration,
+  getClaimVerification,
   getCompanies,
   getEvidenceDetail,
+  getFilings,
   getReadiness,
   getRun,
   getRunEvidence,
   getRunExport,
   isAbortError,
+  verifyClaim,
 } from './api.js';
 import {
   TERMINAL_RUN_STATUSES,
+  classifyUiRequestState,
   createInitialState,
   deriveUiState,
   resolveClaimReference,
@@ -35,6 +41,7 @@ import {
   initAuthDialog,
   setQueryParams,
 } from './shared.js';
+import { onLanguageChange } from './i18n.js';
 
 const state = createInitialState();
 let activePollTimer = null;
@@ -54,7 +61,13 @@ const opIds = {
   evidence: 0,
   drawer: 0,
   audit: 0,
+  claim: 0,
+  filings: 0,
+  calibration: 0,
 };
+let lastClaimPayload = null;
+let pendingClaimIdemKey = null;
+let pendingClaimSignature = null;
 
 function nextSignal(key) {
   const prev = controllers.get(key);
@@ -93,6 +106,12 @@ function resetSessionState() {
   state.selectedCompanyId = '';
   state.companies = [];
   state.banner = null;
+  state.claimState = 'empty';
+  state.claimResult = null;
+  state.claimError = null;
+  state.calibrationState = 'empty';
+  state.calibrationData = null;
+  state.calibrationError = null;
   renderEvidenceDrawerContent({ loading: false });
   document.getElementById('evidence-drawer')?.close();
   document.getElementById('audit-dialog')?.close();
@@ -101,11 +120,47 @@ function resetSessionState() {
 const handlers = {
   onClaimClick: (claimId, triggerBtn) => openEvidenceByClaimId(claimId, triggerBtn),
   onInspectEvidence: (evidenceId, triggerBtn) => openEvidenceDrawer(evidenceId, triggerBtn),
+  onSelectClaimReplay: (verificationId) => {
+    const modeSel = document.getElementById('claim-mode-select');
+    const replayInput = document.getElementById('claim-replay-id');
+    if (modeSel) modeSel.value = 'replay';
+    if (replayInput) replayInput.value = verificationId;
+    syncClaimModeControls();
+  },
+  onPrefillClaimFromMetric: (company, metric) => {
+    const input = document.getElementById('claim-text-input');
+    const compSel = document.getElementById('claim-company-select');
+    const counter = document.getElementById('claim-char-count');
+    const canonicalNames = {
+      interest_income: 'interest income',
+      interest_expense: 'interest expense',
+      net_interest_income: 'net interest income',
+      net_profit: 'net profit',
+      eps_basic: 'basic EPS',
+      total_assets: 'total assets',
+      total_deposits: 'total deposits',
+      net_loans: 'net loans',
+      shareholders_equity: 'shareholders equity',
+    };
+    const metricPhrase = canonicalNames[metric?.metric_id] || metric?.label || metric?.metric_id || 'metric';
+    const basis = company?.accounting_basis ? ` under ${company.accounting_basis}` : '';
+    const statement = `${company?.company_id || 'Bank'} ${metricPhrase} in ${metric?.period || 'FY2026'} was ${metric?.value} ${metric?.unit || ''}${basis}.`;
+    if (input) {
+      input.value = statement.trim();
+      if (counter) counter.textContent = `${input.value.length} / 2,000`;
+    }
+    if (compSel && company?.company_id) {
+      compSel.value = company.company_id;
+    }
+    setActiveTab('claims');
+    input?.focus();
+  },
 };
 
 function syncSessionInfo() {
   authDialog?.setSessionInfo({
     authenticated: state.sessionAuthenticated,
+    authKind: state.sessionAuthKind,
     mode: state.sessionMode,
     companiesCount: state.companies.length,
     activeRunId: state.activeRunId,
@@ -123,10 +178,17 @@ function setActiveTab(tabName) {
   document.querySelectorAll('.sidebar-tab[data-tab]').forEach((btn) => {
     const active = btn.dataset.tab === tabName;
     btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
   });
   document.querySelectorAll('.workspace-panel[data-panel]').forEach((panel) => {
     panel.hidden = panel.dataset.panel !== tabName;
   });
+  if (tabName === 'filings' && state.filingsState === 'empty') {
+    loadFilingsExplorer();
+  }
+  if (tabName === 'portfolio' && state.calibrationState === 'empty' && state.sessionAuthenticated) {
+    loadCalibrationData();
+  }
 }
 
 function setBannerFromError(err, contextLabel) {
@@ -155,6 +217,7 @@ async function bootstrap() {
     state.readinessOk = true;
     state.sessionMode = readiness.data_mode || 'fixture';
     authDialog?.setDefaultMode(state.sessionMode);
+    authDialog?.setGuestEnabled(readiness.guest_sessions_enabled !== false);
   } catch (err) {
     if (epoch !== sessionEpoch || readinessOpId !== opIds.readiness || isAbortError(err)) return;
     if (err instanceof ApiError && err.status === 503) {
@@ -178,10 +241,19 @@ async function bootstrap() {
   await loadCompanies(true, epoch);
   if (epoch !== sessionEpoch) return;
 
+  const queryTab = getQueryParam('tab');
+  if (queryTab) {
+    setActiveTab(queryTab);
+  }
+
   const queryRunId = getQueryParam('run_id');
   if (queryRunId && state.sessionAuthenticated) {
     await restoreRunFromUrl(queryRunId, epoch);
     if (epoch !== sessionEpoch) return;
+  }
+
+  if (state.sessionAuthenticated && state.calibrationState === 'empty') {
+    loadCalibrationData(epoch);
   }
 
   syncUi();
@@ -287,14 +359,29 @@ async function triggerBaselineRun() {
 
   try {
     const dataMode = state.sessionMode || state.readiness?.data_mode || 'fixture';
-    const sig = `${state.selectedCompanyId}:${dataMode}`;
+    const runModeSel = document.getElementById('run-mode-select');
+    const runFallbackEl = document.getElementById('run-fallback-checkbox');
+    const runReplayEl = document.getElementById('run-replay-id');
+    const requestedExecutionMode = runModeSel ? runModeSel.value : null;
+    const allowProviderFallback =
+      requestedExecutionMode === 'live' && runFallbackEl ? Boolean(runFallbackEl.checked) : null;
+    const replayRunId =
+      requestedExecutionMode === 'replay' && runReplayEl ? runReplayEl.value.trim() || null : null;
+
+    const sig = `${state.selectedCompanyId}:${dataMode}:${requestedExecutionMode || ''}:${replayRunId || ''}`;
     if (!pendingRunIdempotencyKey || pendingRunSignature !== sig) {
       pendingRunIdempotencyKey = createIdempotencyKey('run');
       pendingRunSignature = sig;
     }
 
     const created = await createRun(
-      { companyId: state.selectedCompanyId, dataMode },
+      {
+        companyId: state.selectedCompanyId,
+        dataMode,
+        requestedExecutionMode,
+        allowProviderFallback,
+        replayRunId,
+      },
       pendingRunIdempotencyKey,
       signal,
     );
@@ -353,12 +440,15 @@ function pollBaselineRun(runId, attempt, expectedEpoch = sessionEpoch) {
         state.activeRunEndedAt = Date.now();
         if (status === 'failed' || status === 'partial') {
           const firstErr = Array.isArray(run.errors) ? run.errors[0] || null : run.errors || null;
+          const metaParts = [];
+          if (firstErr?.code) metaParts.push(`Code: ${firstErr.code}`);
+          if (firstErr?.request_id) metaParts.push(`Request: ${firstErr.request_id}`);
           state.banner = {
             level: status === 'failed' ? 'danger' : 'warn',
             title: status === 'failed' ? 'Research could not complete' : 'Partial research completed',
             message: firstErr?.message || 'Some research stages could not complete.',
-            meta: '',
-            retryable: Boolean(firstErr?.retryable ?? true),
+            meta: metaParts.join(' · '),
+            retryable: Boolean(firstErr?.retryable === true),
           };
         } else {
           state.banner = null;
@@ -510,12 +600,220 @@ function downloadAuditJson() {
   URL.revokeObjectURL(url);
 }
 
+function syncRunModeControls() {
+  const modeSel = document.getElementById('run-mode-select');
+  const fbWrap = document.getElementById('run-fallback-wrap');
+  const repWrap = document.getElementById('run-replay-wrap');
+  const mode = modeSel ? modeSel.value : 'offline';
+  state.requestedExecutionMode = mode;
+  if (fbWrap) fbWrap.hidden = mode !== 'live';
+  if (repWrap) repWrap.hidden = mode !== 'replay';
+}
+
+function syncClaimModeControls() {
+  const modeSel = document.getElementById('claim-mode-select');
+  const fbWrap = document.getElementById('claim-fallback-wrap');
+  const repWrap = document.getElementById('claim-replay-wrap');
+  const mode = modeSel ? modeSel.value : 'offline';
+  state.claimExecutionMode = mode;
+  if (fbWrap) fbWrap.hidden = mode !== 'live';
+  if (repWrap) repWrap.hidden = mode !== 'replay';
+}
+
+async function ensureGuestSessionIfNeeded(expectedEpoch = sessionEpoch) {
+  if (state.sessionAuthenticated) return true;
+  const sess = await createSession({ guest: true, mode: 'fixture' });
+  if (expectedEpoch !== sessionEpoch) return false;
+  state.sessionAuthenticated = true;
+  state.sessionAuthKind = sess?.auth_kind || 'guest';
+  state.sessionMode = sess?.mode || 'fixture';
+  await loadCompanies(true, expectedEpoch);
+  return true;
+}
+
+async function loadFilingsExplorer(expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.filings;
+  const signal = nextSignal('filings');
+  state.filingsState = 'loading';
+  state.filingsError = null;
+  syncUi();
+
+  try {
+    const data = await getFilings(signal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.filings) return;
+    state.filingsData = data;
+    state.filingsState = 'completed';
+    state.filingsError = null;
+  } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.filings || isAbortError(err)) return;
+    const isApi = err instanceof ApiError;
+    state.filingsData = null;
+    state.filingsState = classifyUiRequestState(err);
+    state.filingsError = {
+      status: isApi ? err.status : 0,
+      code: isApi ? err.code : 'NETWORK_ERROR',
+      message: err?.message || 'Unable to load EDGAR filings.',
+      requestId: isApi ? err.requestId : null,
+      retryable: isApi ? err.retryable : true,
+    };
+  }
+  syncUi();
+}
+
+async function loadCalibrationData(expectedEpoch = sessionEpoch) {
+  const opId = ++opIds.calibration;
+  const signal = nextSignal('calibration');
+  state.calibrationState = 'loading';
+  state.calibrationError = null;
+  syncUi();
+
+  try {
+    const data = await getCalibration(state.selectedCompanyId || null, signal);
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.calibration) return;
+    state.calibrationData = data;
+    state.calibrationState = 'completed';
+    state.calibrationError = null;
+  } catch (err) {
+    if (expectedEpoch !== sessionEpoch || opId !== opIds.calibration || isAbortError(err)) return;
+    const isApi = err instanceof ApiError;
+    state.calibrationData = null;
+    state.calibrationState = classifyUiRequestState(err);
+    state.calibrationError = {
+      status: isApi ? err.status : 0,
+      code: isApi ? err.code : 'NETWORK_ERROR',
+      message: err?.message || 'Unable to load calibration data.',
+      requestId: isApi ? err.requestId : null,
+      retryable: isApi ? err.retryable : true,
+    };
+  }
+  syncUi();
+}
+
+async function pollClaimVerification(verificationId, signal, expectedEpoch, opId, attempt = 0) {
+  if (attempt > 30) {
+    throw new ApiError(504, { code: 'verification_timeout', message: 'Verification polling timed out.', retryable: true });
+  }
+  await new Promise((r) => setTimeout(r, 800));
+  if (expectedEpoch !== sessionEpoch || opId !== opIds.claim) return null;
+  const res = await getClaimVerification(verificationId, signal);
+  const st = String(res?.status || '').toLowerCase();
+  if (st === 'completed' || st === 'failed') return res;
+  return pollClaimVerification(verificationId, signal, expectedEpoch, opId, attempt + 1);
+}
+
+async function runClaimVerification(payload) {
+  const epoch = sessionEpoch;
+  const opId = ++opIds.claim;
+  const signal = nextSignal('claim');
+  lastClaimPayload = payload;
+  state.claimState = 'loading';
+  state.claimError = null;
+  syncUi();
+
+  try {
+    const ok = await ensureGuestSessionIfNeeded(epoch);
+    if (!ok || epoch !== sessionEpoch || opId !== opIds.claim) return;
+
+    const sig = JSON.stringify(payload);
+    if (!pendingClaimIdemKey || pendingClaimSignature !== sig) {
+      pendingClaimIdemKey = createIdempotencyKey('clmv');
+      pendingClaimSignature = sig;
+    }
+
+    let result = await verifyClaim(payload, pendingClaimIdemKey, signal);
+    if (epoch !== sessionEpoch || opId !== opIds.claim) return;
+
+    if (result && result.status && !['completed', 'failed'].includes(String(result.status).toLowerCase()) && result.verification_id) {
+      result = await pollClaimVerification(result.verification_id, signal, epoch, opId);
+      if (!result || epoch !== sessionEpoch || opId !== opIds.claim) return;
+    }
+
+    pendingClaimIdemKey = null;
+    pendingClaimSignature = null;
+
+    if (String(result?.status || '').toLowerCase() === 'failed') {
+      state.claimState = 'failed';
+      state.claimResult = null;
+      state.claimError = {
+        message: result?.error?.message || 'Claim verification failed.',
+        code: result?.error?.code || 'VERIFICATION_FAILED',
+        retryable: false,
+      };
+    } else {
+      state.claimState = 'completed';
+      state.claimResult = result;
+      state.claimError = null;
+    }
+  } catch (err) {
+    if (epoch !== sessionEpoch || opId !== opIds.claim || isAbortError(err)) return;
+    const isApi = err instanceof ApiError;
+    state.claimResult = null;
+    state.claimState = classifyUiRequestState(err);
+    state.claimError = {
+      status: isApi ? err.status : 0,
+      code: isApi ? err.code : 'NETWORK_ERROR',
+      message: err?.message || 'Unable to verify claim.',
+      requestId: isApi ? err.requestId : null,
+      retryable: isApi ? err.retryable : true,
+    };
+  }
+
+  syncUi();
+}
+
+async function handleClaimSubmit(event) {
+  event.preventDefault();
+  const inputEl = document.getElementById('claim-text-input');
+  const companyEl = document.getElementById('claim-company-select');
+  const asofEl = document.getElementById('claim-asof-input');
+  const urlEl = document.getElementById('claim-url-input');
+  const modeEl = document.getElementById('claim-mode-select');
+  const fallbackEl = document.getElementById('claim-fallback-checkbox');
+  const replayEl = document.getElementById('claim-replay-id');
+  const formErr = document.getElementById('claim-form-error');
+
+  const claimText = inputEl ? inputEl.value.trim() : '';
+  if (claimText.length < 3 || claimText.length > 2000) {
+    if (formErr) {
+      formErr.hidden = false;
+      formErr.textContent = 'Claim text must be between 3 and 2,000 characters.';
+    }
+    return;
+  }
+
+  const executionMode = modeEl ? modeEl.value : 'offline';
+  const replayVerificationId = replayEl ? replayEl.value.trim() : '';
+  if (executionMode === 'replay' && !replayVerificationId) {
+    if (formErr) {
+      formErr.hidden = false;
+      formErr.textContent = 'Pinned replay mode requires a verification ID.';
+    }
+    return;
+  }
+
+  if (formErr) {
+    formErr.hidden = true;
+    formErr.textContent = '';
+  }
+
+  await runClaimVerification({
+    claimText,
+    companyId: companyEl && companyEl.value ? companyEl.value : null,
+    asOf: asofEl && asofEl.value ? asofEl.value : null,
+    sourceUrl: urlEl && urlEl.value.trim() ? urlEl.value.trim() : null,
+    executionMode,
+    allowProviderFallback: executionMode === 'live' ? Boolean(fallbackEl?.checked) : null,
+    replayVerificationId: executionMode === 'replay' ? replayVerificationId : null,
+  });
+}
+
 function bindEvents() {
   authDialog = initAuthDialog({
-    onAuthenticated: async (mode) => {
+    onAuthenticated: async (mode, authKind = 'passcode') => {
       resetSessionState();
       const epoch = sessionEpoch;
       state.sessionAuthenticated = true;
+      state.sessionAuthKind = authKind;
       state.sessionMode = mode;
       await loadCompanies(false, epoch);
       if (epoch !== sessionEpoch) return;
@@ -527,15 +825,48 @@ function bindEvents() {
           setQueryParams({ run_id: null });
         }
       }
+      loadCalibrationData(epoch);
       syncUi();
     },
   });
 
   document.getElementById('inline-auth-btn')?.addEventListener('click', () => authDialog?.open(true));
+  document.getElementById('inline-guest-btn')?.addEventListener('click', async () => {
+    try {
+      const sess = await createSession({ guest: true, mode: 'fixture' });
+      resetSessionState();
+      const epoch = sessionEpoch;
+      state.sessionAuthenticated = true;
+      state.sessionAuthKind = sess?.auth_kind || 'guest';
+      state.sessionMode = sess?.mode || 'fixture';
+      await loadCompanies(false, epoch);
+      if (epoch !== sessionEpoch) return;
+      loadCalibrationData(epoch);
+      syncUi();
+    } catch (err) {
+      setBannerFromError(err, 'Starting guest session');
+      syncUi();
+    }
+  });
 
-  document.querySelectorAll('.sidebar-tab[data-tab]').forEach((btn) => {
+  const tabs = [...document.querySelectorAll('.sidebar-tab[data-tab]')];
+  tabs.forEach((btn, idx) => {
     btn.addEventListener('click', () => {
       setActiveTab(btn.dataset.tab || 'overview');
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      if (e.key === 'Home') nextIdx = 0;
+      if (e.key === 'End') nextIdx = tabs.length - 1;
+      const target = tabs[nextIdx];
+      if (target) {
+        setActiveTab(target.dataset.tab || 'overview');
+        target.focus();
+      }
     });
   });
 
@@ -547,8 +878,45 @@ function bindEvents() {
 
   document.getElementById('company-select')?.addEventListener('change', (e) => {
     state.selectedCompanyId = e.target.value;
+    if (state.sessionAuthenticated) {
+      loadCalibrationData();
+    }
     syncUi();
   });
+
+  document.getElementById('run-mode-select')?.addEventListener('change', syncRunModeControls);
+  document.getElementById('claim-mode-select')?.addEventListener('change', syncClaimModeControls);
+  syncRunModeControls();
+  syncClaimModeControls();
+
+  document.getElementById('claim-text-input')?.addEventListener('input', (e) => {
+    const counter = document.getElementById('claim-char-count');
+    if (counter) counter.textContent = `${e.target.value.length} / 2,000`;
+  });
+  document.getElementById('workspace-claim-form')?.addEventListener('submit', handleClaimSubmit);
+  document.getElementById('claim-retry-btn')?.addEventListener('click', () => {
+    if (lastClaimPayload) runClaimVerification(lastClaimPayload);
+  });
+  document.querySelectorAll('[data-sample-claim]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inputEl = document.getElementById('claim-text-input');
+      const compEl = document.getElementById('claim-company-select');
+      const counter = document.getElementById('claim-char-count');
+      if (inputEl) {
+        inputEl.value = btn.dataset.sampleClaim || '';
+        if (counter) counter.textContent = `${inputEl.value.length} / 2,000`;
+        inputEl.focus();
+      }
+      if (compEl && btn.dataset.sampleCompany !== undefined) {
+        compEl.value = btn.dataset.sampleCompany;
+      }
+    });
+  });
+
+  document.getElementById('filings-refresh-btn')?.addEventListener('click', () => loadFilingsExplorer());
+  document.getElementById('filings-retry-btn')?.addEventListener('click', () => loadFilingsExplorer());
+  document.getElementById('cal-refresh-btn')?.addEventListener('click', () => loadCalibrationData());
+  document.getElementById('cal-retry-btn')?.addEventListener('click', () => loadCalibrationData());
 
   document.getElementById('primary-run-btn')?.addEventListener('click', triggerBaselineRun);
   document.getElementById('banner-retry-btn')?.addEventListener('click', triggerBaselineRun);
@@ -577,6 +945,8 @@ function bindEvents() {
 
   const auditDialog = document.getElementById('audit-dialog');
   document.getElementById('close-audit-btn')?.addEventListener('click', () => auditDialog?.close());
+
+  onLanguageChange(() => syncUi());
 }
 
 document.addEventListener('DOMContentLoaded', () => {

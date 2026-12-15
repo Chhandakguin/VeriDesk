@@ -24,8 +24,13 @@ DEFAULT_SEC_USER_AGENT = "VeriDeskResearch veridesk-demo@example.com"
 MAX_SEC_RESPONSE_BYTES = 15_000_000
 SEC_MIN_INTERVAL_SECONDS = 1.05
 DEFAULT_EDGAR_SNAPSHOTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "fixtures" / "edgar"
-# Reviewed release pin for fixtures/edgar/manifest.json (M2-1B promoted JSON snapshots).
-TRUSTED_EDGAR_MANIFEST_SHA256 = "caf95f47ecaa098d2cb5657a0b6bc4db32d507ccdbf770df88bad318c2d7ca02"
+# Reviewed canonical LF release pin for fixtures/edgar/manifest.json.
+TRUSTED_EDGAR_MANIFEST_SHA256 = "97d9f5814c1beb1abb31e3e80b51f19bf97d67b0f7b3786b57842a71fe00dfba"
+
+
+def _canonical_lf_sha256(raw_bytes: bytes) -> str:
+    """Compute SHA-256 over canonical LF bytes so CRLF and LF checkouts match Git blobs identically."""
+    return hashlib.sha256(raw_bytes.replace(b"\r\n", b"\n")).hexdigest()
 
 _PLACEHOLDER_EMAIL_DOMAINS = (
     "example.com",
@@ -251,7 +256,7 @@ def ingest_edgar_snapshot(
     if not manifest_path.is_file():
         raise SecEdgarError(f"EDGAR snapshot manifest not found at '{manifest_path}'.")
     manifest_bytes = manifest_path.read_bytes()
-    if hashlib.sha256(manifest_bytes).hexdigest() != TRUSTED_EDGAR_MANIFEST_SHA256:
+    if _canonical_lf_sha256(manifest_bytes) != TRUSTED_EDGAR_MANIFEST_SHA256:
         raise SecEdgarError("EDGAR manifest SHA-256 mismatch against trusted release pin")
     manifest = json.loads(manifest_bytes.decode("utf-8"))
     meta = (manifest.get("filings") or {}).get(sym)
@@ -281,7 +286,7 @@ def ingest_edgar_snapshot(
     if not snap_file.is_file():
         raise SecEdgarError(f"EDGAR snapshot file missing: '{snap_file.name}'.")
     raw_bytes = snap_file.read_bytes()
-    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    actual_sha = _canonical_lf_sha256(raw_bytes)
     expected_sha = str(meta.get("snapshot_sha256") or "")
     if actual_sha != expected_sha:
         raise SecEdgarError(

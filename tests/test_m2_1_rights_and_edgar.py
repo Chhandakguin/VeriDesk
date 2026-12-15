@@ -1212,3 +1212,105 @@ def test_active_job_ai_dispatch_denial_when_rights_revoked_mid_run(tmp_path: Pat
     assert bundle["usage"]["calls_dispatched"] == 0
     assert bundle["manifest"]["committee_calls"] == 0
     assert bundle["manifest"]["research_context_mode"] == "deterministic_only"
+
+
+def test_edgar_lf_and_crlf_line_endings_preserve_integrity_and_restore_filings_claims(
+    tmp_path: Path,
+) -> None:
+    """Verify LF (Linux/Git) and CRLF (Windows) checkouts match canonical pins while preserving tamper detection."""
+    import hashlib
+
+    edgar_dir = _FIXTURES_DIR / "edgar"
+    lf_dir = tmp_path / "edgar_lf"
+    crlf_dir = tmp_path / "edgar_crlf"
+    lf_dir.mkdir()
+    crlf_dir.mkdir()
+
+    for fname in ("manifest.json", "icicibank_2026_20f_snapshot.json", "hdfcbank_2026_20f_snapshot.json"):
+        raw = (edgar_dir / fname).read_bytes()
+        assert b"\r\n" not in raw, f"Expected canonical LF bytes in repository fixture {fname}"
+        lf_bytes = raw.replace(b"\r\n", b"\n")
+        crlf_bytes = lf_bytes.replace(b"\n", b"\r\n")
+        (lf_dir / fname).write_bytes(lf_bytes)
+        (crlf_dir / fname).write_bytes(crlf_bytes)
+
+    strict_reg = get_v2_public_register()
+    lf_icici = ingest_edgar_snapshot("ICICIBANK", snapshots_dir=lf_dir, register=strict_reg)
+    crlf_icici = ingest_edgar_snapshot("ICICIBANK", snapshots_dir=crlf_dir, register=strict_reg)
+    lf_hdfc = ingest_edgar_snapshot("HDFCBANK", snapshots_dir=lf_dir, register=strict_reg)
+    crlf_hdfc = ingest_edgar_snapshot("HDFCBANK", snapshots_dir=crlf_dir, register=strict_reg)
+
+    assert lf_icici.snapshot_sha256 == crlf_icici.snapshot_sha256
+    assert lf_hdfc.snapshot_sha256 == crlf_hdfc.snapshot_sha256
+    assert lf_icici.facts == crlf_icici.facts
+    assert lf_hdfc.facts == crlf_hdfc.facts
+
+    # Verify non-EOL single-byte tamper still fails closed on LF fixtures
+    bad_lf = tmp_path / "edgar_bad_lf"
+    bad_lf.mkdir()
+    for fname in ("manifest.json", "icicibank_2026_20f_snapshot.json", "hdfcbank_2026_20f_snapshot.json"):
+        (bad_lf / fname).write_bytes((lf_dir / fname).read_bytes())
+    target_snap = bad_lf / "icicibank_2026_20f_snapshot.json"
+    target_snap.write_bytes(target_snap.read_bytes() + b" ")
+    with pytest.raises(SecEdgarError, match="SHA-256 mismatch"):
+        ingest_edgar_snapshot("ICICIBANK", snapshots_dir=bad_lf, register=strict_reg)
+
+    # Restore filings & claims capabilities end-to-end against clean production-like readiness/filings/claims
+    from fastapi.testclient import TestClient
+    from backend.app.config import Settings
+    from backend.app.main import create_app
+
+    db_path = tmp_path / "edgar_restored.db"
+    settings = Settings(
+        _env_file=None,
+        environment="production",
+        data_mode="fixture",
+        model_mode="mock",
+        allow_real_mode=False,
+        allow_guest_sessions=True,
+        allow_guest_real_mode=False,
+        secure_cookies=True,
+        database_path=str(db_path),
+        v2_session_secret="v2-edgar-restore-secret-0123456789abcdef",
+        session_secret="v1-edgar-restore-secret-fedcba9876543210",
+        trusted_origins=["https://veridesk-pitch-2026.onrender.com"],
+    )
+    app = create_app(settings=settings, db_path=db_path, fixtures_dir=_FIXTURES_DIR, migrations_dir=_MIGRATIONS_DIR)
+    with TestClient(app, base_url="https://veridesk-pitch-2026.onrender.com") as client:
+        rd = client.get("/api/v1/readiness")
+        assert rd.status_code == 200
+        caps = rd.json()["capabilities"]
+        assert caps["filings"] is True
+        assert caps["claims"] is True
+
+        sess = client.post(
+            "/api/v1/sessions",
+            headers={"Origin": "https://veridesk-pitch-2026.onrender.com"},
+            json={"guest": True, "mode": "fixture"},
+        )
+        assert sess.status_code == 201
+
+        fil = client.get("/api/v1/filings")
+        assert fil.status_code == 200
+        by_id = {c["company_id"]: c for c in fil.json()["companies"]}
+        assert len(by_id["ICICIBANK"]["verified_metrics"]) == 8
+        assert len(by_id["HDFCBANK"]["verified_metrics"]) == 9
+
+        cl = client.post(
+            "/api/v1/claims/verify",
+            headers={
+                "Origin": "https://veridesk-pitch-2026.onrender.com",
+                "Idempotency-Key": "edgar-lf-restore-claim-1",
+            },
+            json={
+                "claim_text": "ICICI Bank FY2026 basic EPS was Rs. 75.89 per share under Indian GAAP.",
+                "company_id": "ICICIBANK",
+                "execution_mode": "offline",
+            },
+        )
+        assert cl.status_code == 200
+        assert cl.json()["verdict"] == "verified"
+
+    from backend.app.sources.sec_edgar import TRUSTED_EDGAR_MANIFEST_SHA256
+
+    assert hashlib.sha256((edgar_dir / "manifest.json").read_bytes()).hexdigest() == TRUSTED_EDGAR_MANIFEST_SHA256

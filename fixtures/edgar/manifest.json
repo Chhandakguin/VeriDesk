@@ -25,7 +25,7 @@
       "canonical_url": "https://www.sec.gov/Archives/edgar/data/1103838/000095010326010820/dp249803_20f.htm",
       "source_document_sha256": "ca91c4f6da0022a080ed3fdd5a5d490ca0edbb3e6cf793765141e5f91d758bb1",
       "snapshot_file": "icicibank_2026_20f_snapshot.json",
-      "snapshot_sha256": "22b41e199cc615ca59a6bfa19929aa33a4c2c5e81b731f591e0759f8abe72eb9"
+      "snapshot_sha256": "cd828b8f2fd55e409e1fcabdc4a098239fe3d17c7a761302fa238f29962b3a5e"
     },
     "HDFCBANK": {
       "company_id": "HDFCBANK",
@@ -48,7 +48,7 @@
       "canonical_url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526322004/d88195d20f.htm",
       "source_document_sha256": "eeb5d3cd78d20e33ab0c1f40fbcbd3560892c60af5b0a9512c4ca0f1c53ad26d",
       "snapshot_file": "hdfcbank_2026_20f_snapshot.json",
-      "snapshot_sha256": "58750337f135c8760f7c443e92deb05f2de413ce59a6c3bd46777a15bfbb0ee1"
+      "snapshot_sha256": "28319d38c6e1071f658fb90a2f25e873b1ab8351a266fecb750599bef0c97754"
     }
   }
 }

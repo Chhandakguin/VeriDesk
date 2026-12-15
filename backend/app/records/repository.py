@@ -299,6 +299,8 @@ class ResearchRepository:
                     ).fetchall()
                 }
                 _, candidate_claims = self._delete_run_trees(conn, run_ids)
+                conn.execute(f"DELETE FROM replay_manifests WHERE session_id IN ({s_ph});", s_tuple)
+                conn.execute(f"DELETE FROM claim_verifications WHERE session_id IN ({s_ph});", s_tuple)
                 conn.execute(f"DELETE FROM shocks WHERE session_id IN ({s_ph});", s_tuple)
                 cur = conn.execute(f"DELETE FROM sessions WHERE session_id IN ({s_ph});", s_tuple)
                 if candidate_claims:
@@ -311,6 +313,228 @@ class ResearchRepository:
                         c_tuple,
                     )
                 return int(cur.rowcount)
+        finally:
+            conn.close()
+
+    def save_replay_manifest(self, manifest_record: dict[str, Any], *, created_at: datetime | None = None) -> None:
+        """Persist an independently pinned replay manifest outside mutable response caches."""
+        created_iso = (
+            created_at.astimezone(timezone.utc).isoformat()
+            if created_at is not None
+            else utc_now_iso()
+        )
+        conn = self._connect()
+        try:
+            with transaction(conn):
+                self._insert_replay_manifest_locked(conn, manifest_record, created_iso=created_iso)
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _insert_replay_manifest_locked(
+        conn: sqlite3.Connection,
+        manifest_record: dict[str, Any],
+        *,
+        created_iso: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO replay_manifests (
+                replay_id, record_kind, session_id, public_bundled_replay,
+                data_mode, execution_mode, source_ids_json, input_hash,
+                schema_hash, prompt_version, prompt_hash, model_id,
+                provider_id, settings_hash, policy_hash, output_hash,
+                original_executed_at, original_usage_json, pinned_payload_json,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                manifest_record["replay_id"],
+                manifest_record["record_kind"],
+                manifest_record["session_id"],
+                1 if manifest_record.get("public_bundled_replay") else 0,
+                manifest_record["data_mode"],
+                manifest_record["execution_mode"],
+                json.dumps(sorted(set(manifest_record.get("source_ids") or []))),
+                manifest_record["input_hash"],
+                manifest_record["schema_hash"],
+                manifest_record["prompt_version"],
+                manifest_record["prompt_hash"],
+                manifest_record["model_id"],
+                manifest_record["provider_id"],
+                manifest_record["settings_hash"],
+                manifest_record["policy_hash"],
+                manifest_record["output_hash"],
+                manifest_record["original_executed_at"],
+                json.dumps(manifest_record.get("original_usage") or {}, sort_keys=True),
+                json.dumps(manifest_record.get("pinned_payload") or {}, sort_keys=True),
+                created_iso,
+            ),
+        )
+
+    def get_replay_manifest(
+        self,
+        replay_id: str,
+        *,
+        record_kind: str,
+        session_id: str,
+    ) -> dict[str, Any] | None:
+        """Fetch a pinned replay manifest only if owned by session_id or marked public_bundled_replay."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT * FROM replay_manifests
+                WHERE replay_id = ? AND record_kind = ?
+                  AND (session_id = ? OR public_bundled_replay = 1);
+                """,
+                (replay_id, record_kind, session_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "replay_id": str(row["replay_id"]),
+                "record_kind": str(row["record_kind"]),
+                "session_id": str(row["session_id"]),
+                "public_bundled_replay": bool(row["public_bundled_replay"]),
+                "data_mode": str(row["data_mode"]),
+                "execution_mode": str(row["execution_mode"]),
+                "source_ids": json.loads(row["source_ids_json"] or "[]"),
+                "input_hash": str(row["input_hash"]),
+                "schema_hash": str(row["schema_hash"]),
+                "prompt_version": str(row["prompt_version"]),
+                "prompt_hash": str(row["prompt_hash"]),
+                "model_id": str(row["model_id"]),
+                "provider_id": str(row["provider_id"]),
+                "settings_hash": str(row["settings_hash"]),
+                "policy_hash": str(row["policy_hash"]),
+                "output_hash": str(row["output_hash"]),
+                "original_executed_at": str(row["original_executed_at"]),
+                "original_usage": json.loads(row["original_usage_json"] or "{}"),
+                "pinned_payload": json.loads(row["pinned_payload_json"] or "{}"),
+                "created_at": str(row["created_at"]),
+            }
+        finally:
+            conn.close()
+
+    def save_claim_verification(
+        self,
+        *,
+        verification_id: str,
+        session_id: str,
+        idempotency_key: str,
+        request_body_hash: str,
+        company_id: str | None,
+        status: str,
+        requested_mode: str,
+        actual_mode: str | None,
+        data_mode: str,
+        verdict: str | None,
+        source_ids: list[str],
+        response_payload: dict[str, Any],
+        created_at: datetime | None = None,
+    ) -> None:
+        """Persist a session-scoped claim verification result for idempotency & polling."""
+        created_iso = (
+            created_at.astimezone(timezone.utc).isoformat()
+            if created_at is not None
+            else utc_now_iso()
+        )
+        conn = self._connect()
+        try:
+            with transaction(conn):
+                conn.execute(
+                    """
+                    INSERT INTO claim_verifications (
+                        verification_id, session_id, idempotency_key, request_body_hash,
+                        company_id, status, requested_mode, actual_mode, data_mode,
+                        verdict, source_ids_json, response_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        verification_id,
+                        session_id,
+                        idempotency_key,
+                        request_body_hash,
+                        company_id,
+                        status,
+                        requested_mode,
+                        actual_mode,
+                        data_mode,
+                        verdict,
+                        json.dumps(sorted(set(source_ids))),
+                        json.dumps(response_payload, sort_keys=True),
+                        created_iso,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise IdempotencyConflictError(
+                f"Duplicate claim verification idempotency key '{idempotency_key}'"
+            ) from exc
+        finally:
+            conn.close()
+
+    def get_claim_verification_by_idempotency(
+        self,
+        *,
+        session_id: str,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        """Lookup a prior claim verification for idempotency checks within a session."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT verification_id, request_body_hash, source_ids_json, response_json
+                FROM claim_verifications
+                WHERE session_id = ? AND idempotency_key = ?;
+                """,
+                (session_id, idempotency_key),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "verification_id": str(row["verification_id"]),
+                "request_body_hash": str(row["request_body_hash"]),
+                "source_ids": json.loads(row["source_ids_json"]),
+                "response": json.loads(row["response_json"]),
+            }
+        finally:
+            conn.close()
+
+    def get_claim_verification(
+        self,
+        verification_id: str,
+        *,
+        session_id: str,
+    ) -> dict[str, Any]:
+        """Retrieve a stored claim verification strictly scoped to session_id."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM claim_verifications WHERE verification_id = ?;",
+                (verification_id,),
+            ).fetchone()
+            if row is None:
+                raise RecordNotFoundError(f"Claim verification '{verification_id}' not found")
+            if row["session_id"] != session_id:
+                raise SessionIsolationError(
+                    f"Claim verification '{verification_id}' does not belong to session '{session_id}'"
+                )
+            return {
+                "verification_id": str(row["verification_id"]),
+                "session_id": str(row["session_id"]),
+                "company_id": row["company_id"],
+                "status": str(row["status"]),
+                "requested_mode": str(row["requested_mode"]),
+                "actual_mode": row["actual_mode"],
+                "data_mode": str(row["data_mode"]),
+                "verdict": row["verdict"],
+                "source_ids": json.loads(row["source_ids_json"]),
+                "response": json.loads(row["response_json"]),
+            }
         finally:
             conn.close()
 
@@ -631,6 +855,7 @@ class ResearchRepository:
         error: ApiError | None = None,
         target_argument_ids: dict[str, str] | None = None,
         replay_inputs: dict[str, Any] | None = None,
+        replay_manifest: dict[str, Any] | None = None,
     ) -> None:
         """Atomically commit a validated run bundle in a single SQLite transaction."""
         completed_iso = completed_at.astimezone(timezone.utc).isoformat()
@@ -916,6 +1141,8 @@ class ResearchRepository:
                         "INSERT INTO replay_inputs (run_id, payload_json) VALUES (?, ?)",
                         (run_id, json.dumps(replay_inputs, sort_keys=True)),
                     )
+                if replay_manifest is not None:
+                    self._insert_replay_manifest_locked(conn, replay_manifest, created_iso=completed_iso)
                 # Semantic hashes are committed in the same transaction as outputs.
                 if manifest is not None:
                     for column in ("snapshot_hash", "feature_hash", "portfolio_input_hash", "policy_hash"):
@@ -1480,6 +1707,44 @@ class ResearchRepository:
                     )
                     deleted_prices = int(cur_pr.rowcount)
 
+                # Purge cached claim verifications whose backing sources lost storage rights or expired.
+                cv_rows = conn.execute(
+                    "SELECT verification_id, source_ids_json, created_at FROM claim_verifications;"
+                ).fetchall()
+                cv_to_delete: list[str] = []
+                for row in cv_rows:
+                    src_ids = json.loads(row["source_ids_json"] or "[]")
+                    for sid in src_ids:
+                        entry = register.get(str(sid))
+                        revoked = (
+                            str(sid) in affected_sources
+                            or entry is None
+                            or entry.excluded
+                            or not register.is_operation_permitted(str(sid), "storage")
+                            or entry.storage_ttl_seconds == 0
+                        )
+                        if not revoked and entry is not None and entry.storage_ttl_seconds is not None:
+                            try:
+                                created = datetime.fromisoformat(str(row["created_at"])).astimezone(timezone.utc)
+                                if created + timedelta(seconds=entry.storage_ttl_seconds) <= ref_now:
+                                    revoked = True
+                            except ValueError:
+                                revoked = True
+                        if revoked:
+                            cv_to_delete.append(str(row["verification_id"]))
+                            break
+                if cv_to_delete:
+                    cv_tuple = tuple(cv_to_delete)
+                    cv_ph = ",".join("?" for _ in cv_tuple)
+                    conn.execute(
+                        f"DELETE FROM replay_manifests WHERE record_kind = 'claim_verification' AND replay_id IN ({cv_ph});",
+                        cv_tuple,
+                    )
+                    conn.execute(
+                        f"DELETE FROM claim_verifications WHERE verification_id IN ({cv_ph});",
+                        cv_tuple,
+                    )
+
             return {
                 "deleted_evidence": deleted_evidence,
                 "deleted_claim_links": deleted_links,
@@ -1524,6 +1789,7 @@ class ResearchRepository:
             r_tuple + r_tuple,
         )
         conn.execute(f"DELETE FROM replay_inputs WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM replay_manifests WHERE record_kind = 'run' AND replay_id IN ({r_ph});", r_tuple)
         conn.execute(
             f"DELETE FROM resolutions WHERE forecast_id IN "
             f"(SELECT forecast_id FROM forecasts WHERE run_id IN ({r_ph}));",

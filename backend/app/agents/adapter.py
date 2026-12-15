@@ -15,12 +15,15 @@ Enforces:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import time
 from typing import Any, Callable, Generic, Literal, Protocol, TypeVar
+from urllib.parse import urlparse
 
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+import httpx
 from pydantic import BaseModel, ValidationError
 
 from backend.app.config import Settings, get_settings
@@ -29,6 +32,8 @@ from backend.app.schemas.risk import ModelMode
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_PER_CALL_DEADLINE_S = 20.0
 DEFAULT_MAX_INPUT_TOKENS = 20_000
 DEFAULT_MAX_OUTPUT_TOKENS = 7_000
@@ -43,6 +48,7 @@ ErrorCategory = Literal[
     "validation_failure",
     "timeout",
     "budget_exceeded",
+    "source_rights_denied",
     "api_error",
     "unexpected_error",
 ]
@@ -54,6 +60,7 @@ NON_RETRYABLE_CATEGORIES: frozenset[ErrorCategory] = frozenset(
         "model_unavailable",
         "quota_exhausted",
         "budget_exceeded",
+        "source_rights_denied",
     }
 )
 
@@ -173,10 +180,12 @@ class ModelCallResult(Generic[T]):
     output_tokens: int
     total_tokens: int
     finish_reason: str | None = None
+    provider_id: str = "unknown"
+    model_requested: str | None = None
 
 
 class ModelAdapter(Protocol):
-    """Protocol shared by GeminiModelAdapter and MockModelAdapter."""
+    """Protocol shared by GeminiModelAdapter, GroqModelAdapter, and MockModelAdapter."""
 
     model_mode: ModelMode
     model_id: str
@@ -315,8 +324,9 @@ def _validate_json_output(raw_text: str | None, schema_cls: type[T]) -> T:
 
 
 class GeminiModelAdapter:
-    """Live Gemini Developer API adapter using google-genai with bounded retries."""
+    """Live Gemini Developer API adapter using google-genai with zero hidden retries."""
 
+    provider_id: str = "gemini"
     model_mode: ModelMode = "live"
 
     def __init__(
@@ -326,7 +336,7 @@ class GeminiModelAdapter:
         model_id: str | None = None,
         client: Any | None = None,
         per_call_deadline_s: float = DEFAULT_PER_CALL_DEADLINE_S,
-        max_retries: int = 1,
+        max_retries: int = 0,
         max_output_tokens_per_call: int = DEFAULT_MAX_OUTPUT_TOKENS_PER_CALL,
         budget: TokenBudgetTracker | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -442,6 +452,8 @@ class GeminiModelAdapter:
                 output_tokens=out_tok,
                 total_tokens=tot_tok,
                 finish_reason=_extract_finish_reason(response),
+                provider_id=self.provider_id,
+                model_requested=self.model_id,
             )
 
         assert last_error is not None
@@ -451,12 +463,279 @@ class GeminiModelAdapter:
 MockResponseFactory = Callable[[type[BaseModel], str, dict[str, Any] | None], BaseModel | str]
 
 
+def _strict_openai_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Normalize Pydantic JSON schema into OpenAI/Groq strict json_schema format."""
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: _walk(v) for k, v in node.items() if k not in {"default", "title"}}
+        if out.get("type") == "object" or "properties" in out:
+            out.setdefault("type", "object")
+            out["additionalProperties"] = False
+            props = out.get("properties")
+            if isinstance(props, dict):
+                out["required"] = list(props.keys())
+        return out
+
+    return _walk(schema)
+
+
+def classify_groq_http_error(
+    status_code: int | None,
+    *,
+    message: str = "",
+    exc: Exception | None = None,
+) -> ModelAdapterError:
+    """Map Groq HTTP / httpx failures into sanitized ModelAdapterError."""
+    if exc is not None:
+        if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            return ModelAdapterError(
+                category="timeout",
+                status_code=status_code,
+                message="Groq API request timed out.",
+                retryable=True,
+            )
+        if isinstance(exc, httpx.HTTPError):
+            return ModelAdapterError(
+                category="transient_server_error",
+                status_code=status_code,
+                message=f"Groq network transport error ({type(exc).__name__}).",
+                retryable=True,
+            )
+
+    clean_msg = message.strip()[:160] or "Groq API error"
+    if status_code in (401, 403):
+        return ModelAdapterError(
+            category="auth_or_entitlement",
+            status_code=status_code,
+            message=f"Groq authentication/entitlement rejected ({status_code}).",
+            retryable=False,
+        )
+    if status_code == 404:
+        return ModelAdapterError(
+            category="model_unavailable",
+            status_code=status_code,
+            message=f"Groq model unavailable ({status_code}): {clean_msg}",
+            retryable=False,
+        )
+    if status_code == 429:
+        return ModelAdapterError(
+            category="quota_exhausted",
+            status_code=status_code,
+            message=f"Groq quota/rate ceiling exceeded ({status_code}): {clean_msg}",
+            retryable=False,
+        )
+    if status_code is not None and 500 <= status_code < 600:
+        return ModelAdapterError(
+            category="transient_server_error",
+            status_code=status_code,
+            message=f"Groq transient upstream failure ({status_code}): {clean_msg}",
+            retryable=True,
+        )
+    return ModelAdapterError(
+        category="api_error",
+        status_code=status_code,
+        message=f"Groq API error ({status_code or 'unknown'}): {clean_msg}",
+        retryable=False,
+    )
+
+
+class GroqModelAdapter:
+    """Alternative live OpenAI-compatible Groq adapter with max_retries=0."""
+
+    provider_id: str = "groq"
+    model_mode: ModelMode = "live"
+    max_retries: int = 0
+
+    def __init__(
+        self,
+        *,
+        settings: Settings | None = None,
+        model_id: str | None = None,
+        base_url: str | None = None,
+        client: httpx.Client | None = None,
+        per_call_deadline_s: float = DEFAULT_PER_CALL_DEADLINE_S,
+        max_output_tokens_per_call: int = DEFAULT_MAX_OUTPUT_TOKENS_PER_CALL,
+        budget: TokenBudgetTracker | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._settings = settings or get_settings()
+        configured_model = (model_id or self._settings.groq_model or "").strip()
+        self.model_id = configured_model or DEFAULT_GROQ_MODEL
+        raw_base = (base_url or getattr(self._settings, "groq_base_url", "") or DEFAULT_GROQ_BASE_URL).strip()
+        parsed_base = urlparse(raw_base)
+        if parsed_base.scheme.lower() != "https" or not parsed_base.netloc:
+            raise ValueError("Groq base URL must be a valid HTTPS endpoint.")
+        self.base_url = raw_base.rstrip("/")
+        self.per_call_deadline_s = per_call_deadline_s
+        self.max_output_tokens_per_call = max_output_tokens_per_call
+        self.budget = budget or TokenBudgetTracker()
+        self._clock = clock
+        self._client = client
+
+    def _build_client(self, timeout_s: float) -> tuple[httpx.Client, bool]:
+        if self._client is not None:
+            return self._client, False
+        api_key = self._settings.groq_api_key.get_secret_value().strip()
+        if not api_key:
+            raise ModelAdapterError(
+                category="missing_credentials",
+                message="GROQ_API_KEY is not configured in environment or .env.",
+                retryable=False,
+            )
+        client = httpx.Client(
+            transport=httpx.HTTPTransport(retries=0),
+            timeout=httpx.Timeout(max(1.0, timeout_s)),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        return client, True
+
+    def generate_structured(
+        self,
+        prompt: str,
+        schema_cls: type[T],
+        *,
+        system_instruction: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> ModelCallResult[T]:
+        """Execute one zero-retry Groq chat completion request enforcing JSON schema."""
+        json_schema_override = (context or {}).get("json_schema_override")
+        del context
+        self.budget.check_available()
+
+        api_key = self._settings.groq_api_key.get_secret_value().strip()
+        if self._client is None and not api_key:
+            raise ModelAdapterError(
+                category="missing_credentials",
+                message="GROQ_API_KEY is not configured in environment or .env.",
+                retryable=False,
+            )
+
+        started = self._clock()
+        remaining_s = (started + self.per_call_deadline_s) - self._clock()
+        if remaining_s <= 0:
+            raise ModelAdapterError(
+                category="timeout",
+                message="Per-call deadline exceeded before Groq attempt.",
+                retryable=False,
+            )
+
+        messages: list[dict[str, str]] = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": prompt})
+
+        raw_schema = json_schema_override or schema_cls.model_json_schema()
+        payload = {
+            "model": self.model_id,
+            "messages": messages,
+            "max_completion_tokens": min(
+                self.max_output_tokens_per_call,
+                max(1, self.budget.max_output_tokens - self.budget.output_tokens),
+            ),
+            "reasoning_effort": "low",
+            "include_reasoning": False,
+            "stream": False,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_cls.__name__,
+                    "strict": True,
+                    "schema": _strict_openai_json_schema(raw_schema),
+                },
+            },
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key or 'injected-test-key'}",
+            "Content-Type": "application/json",
+        }
+        client, should_close = self._build_client(remaining_s)
+        try:
+            resp = client.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=max(1.0, remaining_s),
+            )
+        except Exception as exc:
+            raise classify_groq_http_error(None, exc=exc) from exc
+        finally:
+            if should_close:
+                client.close()
+
+        if (self._clock() - started) > self.per_call_deadline_s:
+            raise ModelAdapterError(
+                category="timeout",
+                status_code=resp.status_code,
+                message="Groq response exceeded per-call deadline.",
+                retryable=True,
+            )
+
+        if resp.status_code >= 400:
+            err_msg = ""
+            try:
+                err_body = resp.json()
+                err_msg = str((err_body.get("error") or {}).get("message") or "")
+            except Exception:
+                err_msg = resp.text[:160]
+            raise classify_groq_http_error(resp.status_code, message=err_msg)
+
+        try:
+            body = resp.json()
+        except Exception as exc:
+            raise ModelAdapterError(
+                category="validation_failure",
+                status_code=resp.status_code,
+                message="Groq response was not valid JSON.",
+                retryable=True,
+            ) from exc
+
+        usage = body.get("usage") or {}
+        in_tok = int(usage.get("prompt_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or 0)
+        tot_tok = int(usage.get("total_tokens") or (in_tok + out_tok))
+        self.budget.record(in_tok, out_tok, tot_tok)
+
+        choices = body.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise ModelAdapterError(
+                category="validation_failure",
+                status_code=resp.status_code,
+                message="Groq response contained no choices.",
+                retryable=True,
+            )
+        first_choice = choices[0]
+        raw_content = ((first_choice.get("message") or {}).get("content"))
+        parsed = _validate_json_output(raw_content, schema_cls)
+        model_returned = str(body.get("model") or self.model_id)
+        finish_reason = first_choice.get("finish_reason")
+        latency_ms = round((self._clock() - started) * 1000, 2)
+        return ModelCallResult(
+            parsed=parsed,
+            model_id=model_returned,
+            model_mode=self.model_mode,
+            latency_ms=latency_ms,
+            attempts=1,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            total_tokens=tot_tok,
+            finish_reason=str(finish_reason) if finish_reason is not None else None,
+            provider_id=self.provider_id,
+            model_requested=self.model_id,
+        )
+
+
 @dataclass
 class MockModelAdapter:
     """Explicitly labeled deterministic mock adapter for offline tests only."""
 
     model_id: str = "mock-deterministic-v1"
     model_mode: ModelMode = "mock"
+    provider_id: str = "mock"
     budget: TokenBudgetTracker = field(default_factory=TokenBudgetTracker)
     response_factory: MockResponseFactory | None = None
     simulated_input_tokens: int = 250
@@ -501,6 +780,8 @@ class MockModelAdapter:
             output_tokens=self.simulated_output_tokens,
             total_tokens=total_tokens,
             finish_reason="MOCK_STOP",
+            provider_id=self.provider_id,
+            model_requested=self.model_id,
         )
 
 

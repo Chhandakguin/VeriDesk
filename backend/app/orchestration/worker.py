@@ -39,8 +39,11 @@ class QueuedJob:
     data_mode: DataMode
     model_mode: ModelMode
     adapter_override: ModelAdapter | None = None
+    fallback_adapter_override: ModelAdapter | None = None
     real_providers: Any = None
     deterministic_only: bool = False
+    allow_provider_fallback: bool | None = None
+    requested_mode: str | None = None
     shock_raw_text: str | None = None
     shock_source_hint: str | None = None
 
@@ -162,8 +165,11 @@ class BoundedRunWorker:
                     fixtures_dir=self.fixtures_dir,
                     register=active_register,
                     adapter_override=item.adapter_override,
+                    fallback_adapter_override=item.fallback_adapter_override,
                     real_providers=item.real_providers,
                     deterministic_only=item.deterministic_only,
+                    allow_provider_fallback=item.allow_provider_fallback,
+                    requested_mode=item.requested_mode,
                     shock_raw_text=item.shock_raw_text,
                     shock_source_hint=item.shock_source_hint,
                 )

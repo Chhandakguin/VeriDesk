@@ -8,10 +8,16 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from backend.app.agents.adapter import GeminiModelAdapter, MockModelAdapter, ModelAdapter
+from backend.app.agents.adapter import (
+    GeminiModelAdapter,
+    GroqModelAdapter,
+    MockModelAdapter,
+    ModelAdapter,
+)
 from backend.app.compliance.admission import AdmissionResult, RawEvidenceCandidate, admit
 from backend.app.config import Settings
 from backend.app.orchestration.committee import CommitteeRequest, CommitteeResult, run_research_committee
+from backend.app.orchestration.replay import build_run_replay_manifest_record
 from backend.app.orchestration.shocks import compare_bundles, numerical_inputs, risk_input_hash
 from backend.app.policy import InstitutionalPolicy
 from backend.app.quant.forecast import build_deterministic_forecast
@@ -29,7 +35,7 @@ from backend.app.schemas.forecast import Forecast
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ApiError, ShockEvent
 from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
-from backend.app.sources.registry import SourceRightsRegister, get_default_register
+from backend.app.sources.registry import SourceRightsError, SourceRightsRegister, get_default_register
 
 
 def _utc_now() -> datetime:
@@ -187,7 +193,46 @@ def build_model_adapter(
         return adapter_override
     if model_mode == "mock":
         return MockModelAdapter()
-    return GeminiModelAdapter(settings=settings)
+    return GeminiModelAdapter(settings=settings, max_retries=0)
+
+
+def build_fallback_adapter(
+    *,
+    model_mode: ModelMode,
+    settings: Settings,
+    allow_provider_fallback: bool | None,
+    fallback_adapter_override: ModelAdapter | None = None,
+) -> ModelAdapter | None:
+    """Construct optional Groq fallback adapter only when explicitly opted into in live mode."""
+    if model_mode != "live" or allow_provider_fallback is not True:
+        return None
+    if fallback_adapter_override is not None:
+        return fallback_adapter_override
+    return GroqModelAdapter(settings=settings)
+
+
+def build_provenance_payload(committee_res: CommitteeResult) -> dict[str, Any]:
+    """Build API_CONTRACT_1_4 per-call provenance payload from committee call records."""
+    return {
+        "mixed_provider_execution": bool(committee_res.mixed_provider_execution),
+        "calls": [
+            {
+                "role": rec.role,
+                "stage": rec.stage,
+                "attempt": rec.attempt,
+                "provider_id": rec.provider_id,
+                "model_requested": rec.model_requested or rec.model_id,
+                "model_returned": rec.model_id if rec.succeeded else None,
+                "fallback_used": rec.fallback_used,
+                "latency_ms": rec.latency_ms,
+                "input_tokens": rec.input_tokens,
+                "output_tokens": rec.output_tokens,
+                "status": "succeeded" if rec.succeeded else "failed",
+                "error_category": rec.error_category,
+            }
+            for rec in committee_res.call_records
+        ],
+    }
 
 
 def execute_research_run(
@@ -204,8 +249,11 @@ def execute_research_run(
     register: SourceRightsRegister | None = None,
     policy: InstitutionalPolicy = InstitutionalPolicy(),
     adapter_override: ModelAdapter | None = None,
+    fallback_adapter_override: ModelAdapter | None = None,
     real_providers: Any = None,
     deterministic_only: bool = False,
+    allow_provider_fallback: bool | None = None,
+    requested_mode: str | None = None,
     fail_before_commit: bool = False,
     shock_raw_text: str | None = None,
     shock_source_hint: str | None = None,
@@ -380,11 +428,58 @@ def execute_research_run(
 
         # 4. Committee (analyzing -> challenging -> adjudicating -> validating)
         _stage("committee_initial", "running", "started", "analyzing: running 3 independent specialist analyses")
+        if model_mode == "live" and not deterministic_only:
+            current_reg = repo.current_register()
+            if not current_reg.is_destination_transfer_permitted(
+                "fictional_fixture",
+                settings.gemini_destination,
+                real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+            ):
+                entry = current_reg.get("fictional_fixture")
+                state_val = entry.permissions.model_transfer if entry is not None else "unknown"
+                raise SourceRightsError(
+                    "fictional_fixture",
+                    "model_transfer",
+                    state_val,
+                    f"Destination transfer to '{settings.gemini_destination}' is denied for 'fictional_fixture'.",
+                )
         adapter = build_model_adapter(
             model_mode=model_mode,
             settings=settings,
             adapter_override=adapter_override,
         )
+        effective_fallback_opt_in = (
+            allow_provider_fallback
+            if allow_provider_fallback is not None
+            else intent_manifest.get("allow_provider_fallback")
+        )
+        fallback_adapter = (
+            build_fallback_adapter(
+                model_mode=model_mode,
+                settings=settings,
+                allow_provider_fallback=effective_fallback_opt_in,
+                fallback_adapter_override=fallback_adapter_override,
+            )
+            if not deterministic_only
+            else None
+        )
+
+        def _check_groq_fallback_transfer() -> None:
+            latest_reg = repo.current_register()
+            if not latest_reg.is_destination_transfer_permitted(
+                "fictional_fixture",
+                settings.groq_destination,
+                real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+            ):
+                entry = latest_reg.get("fictional_fixture")
+                state_val = entry.permissions.model_transfer if entry is not None else "unknown"
+                raise SourceRightsError(
+                    "fictional_fixture",
+                    "model_transfer",
+                    state_val,
+                    f"Fallback destination transfer to '{settings.groq_destination}' is denied for 'fictional_fixture'.",
+                )
+
         allowed_forecast_ids = [forecast.forecast_id] if forecast.status == "committed" else []
         committee_req = CommitteeRequest(
             run_id=run_id,
@@ -397,7 +492,13 @@ def execute_research_run(
             missing_categories=admission.missing_categories,
             prompt_version="v1",
         )
-        committee_res: CommitteeResult = run_research_committee(committee_req, adapter)
+        committee_res: CommitteeResult = run_research_committee(
+            committee_req,
+            adapter,
+            fallback_adapter=fallback_adapter,
+            allow_provider_fallback=bool(effective_fallback_opt_in is True and not deterministic_only),
+            fallback_transfer_check=_check_groq_fallback_transfer,
+        )
         _stage(
             "committee_challenge",
             "running",
@@ -486,10 +587,17 @@ def execute_research_run(
             for d in admission.decisions
             if d.claim_id is not None
         ]
+        resolved_req_mode = requested_mode or intent_manifest.get("requested_mode") or (
+            "offline"
+            if deterministic_only
+            else ("live" if model_mode == "live" else "legacy_mock")
+        )
+        provenance_payload = build_provenance_payload(committee_res)
         manifest = {
             **intent_manifest,
             "pipeline_stage": terminal_status if terminal_status != "completed" else committee_res.outcome,
             "outcome": committee_res.outcome,
+            "requested_mode": resolved_req_mode,
             "data_mode": data_mode,
             "model_mode": model_mode,
             "is_synthetic": True,
@@ -511,6 +619,8 @@ def execute_research_run(
             "committee_retries_used": committee_res.retries_used,
             "committee_errors": [e.model_dump(mode="json") for e in committee_res.errors],
             "challenges": [c.model_dump(mode="json") for c in committee_res.challenges],
+            "allowed_calc_ids": [c.claim_id for c in calc_claims],
+            "provenance": provenance_payload,
             "snapshot_hash": snapshot_hash,
             "feature_hash": feature_hash,
             "portfolio_input_hash": portfolio_input_hash,
@@ -528,9 +638,12 @@ def execute_research_run(
             "policy_hash": policy.policy_hash, "policy": policy.model_dump(mode="json"),
             "risk_input": risk_input.model_dump(mode="json"),
         }
+        primary_provider = str(getattr(adapter, "provider_id", "mock" if model_mode == "mock" else "gemini"))
         usage = {
             "model_mode": model_mode,
+            "provider_id": primary_provider,
             "model_id": getattr(adapter, "model_id", "mock-deterministic-v1"),
+            "mixed_provider_execution": committee_res.mixed_provider_execution,
             "input_tokens": committee_res.input_tokens,
             "output_tokens": committee_res.output_tokens,
             "calls_dispatched": len(committee_res.call_records),
@@ -544,7 +657,7 @@ def execute_research_run(
                 retryable=False,
                 request_id=_new_id("err"),
             )
-            if committee_res.errors
+            if committee_res.errors and terminal_status in ("partial", "failed")
             else None
         )
 
@@ -564,11 +677,40 @@ def execute_research_run(
                 item_hash=submission["item_hash"], permitted_payload="Raw submitted text withheld; see hash and compliance decision.",
                 source_hint=None, classification=submission["classification"], comparable=comparison["comparable"],
             )
+        completed_now = _utc_now()
+        replay_manifest = (
+            build_run_replay_manifest_record(
+                run_id=run_id,
+                session_id=session_id,
+                company_id=company_id,
+                data_mode=data_mode,
+                execution_mode=resolved_req_mode,
+                source_ids=["fictional_fixture"],
+                replay_inputs=replay_inputs,
+                snapshot_hash=snapshot_hash,
+                feature_hash=feature_hash,
+                portfolio_input_hash=portfolio_input_hash,
+                prompt_version=committee_req.prompt_version,
+                model_id=getattr(adapter, "model_id", "mock-deterministic-v1"),
+                provider_id=primary_provider,
+                settings=settings,
+                policy=policy,
+                executed_at=completed_now,
+                usage=usage,
+                arguments=all_arguments,
+                challenges=[c.model_dump(mode="json") for c in committee_res.challenges],
+                thesis=committee_res.judge_thesis,
+                forecasts=[forecast],
+                portfolio=risk_result.snapshot,
+            )
+            if terminal_status == "completed"
+            else None
+        )
         repo.commit_validated_bundle(
             session_id=session_id,
             run_id=run_id,
             terminal_status=terminal_status,  # type: ignore[arg-type]
-            completed_at=_utc_now(),
+            completed_at=completed_now,
             arguments=all_arguments,
             thesis=committee_res.judge_thesis,
             forecasts=[forecast],
@@ -585,6 +727,7 @@ def execute_research_run(
             error=api_error,
             target_argument_ids=target_arg_ids,
             replay_inputs=replay_inputs,
+            replay_manifest=replay_manifest,
             shock=shock,
             shock_diff=comparison,
             verification_attempts=(intent_manifest.get("shock_submission") or {}).get("verification_attempts"),

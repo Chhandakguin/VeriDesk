@@ -54,7 +54,7 @@ def test_guest_and_legacy_sessions_and_auth_conflicts(tmp_path: Path) -> None:
         assert rd["real_mode_available"] is False
         assert rd["capabilities"] == {
             "filings": True,
-            "claims": False,
+            "claims": True,
             "ai": False,
             "forecasts": False,
             "backtests": False,

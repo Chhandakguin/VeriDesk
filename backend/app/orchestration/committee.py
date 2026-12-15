@@ -76,6 +76,16 @@ DEFAULT_MAX_OUTPUT_TOKENS = 7_000
 DEFAULT_RUN_DEADLINE_S = 120.0
 DEFAULT_PER_CALL_DEADLINE_S = 20.0
 
+FALLBACK_ELIGIBLE_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "transient_server_error",
+        "validation_failure",
+        "timeout",
+        "quota_exhausted",
+        "model_unavailable",
+    }
+)
+
 CommitteeOutcome = Literal["complete", "abstained", "partial", "failed"]
 CommitteeStage = Literal["initial", "challenge", "adjudication"]
 
@@ -126,6 +136,9 @@ class CommitteeCallRecord(StrictModel):
     attempt: int = Field(ge=1)
     model_id: NonEmptyStr
     model_mode: ModelMode
+    provider_id: str = "unknown"
+    model_requested: str | None = None
+    fallback_used: bool = False
     latency_ms: float = Field(ge=0.0)
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
@@ -170,6 +183,7 @@ class CommitteeResult(StrictModel):
     elapsed_seconds: float = Field(ge=0.0)
     errors: list[CommitteeErrorRecord] = Field(default_factory=list)
     abstain_reason: str | None = None
+    mixed_provider_execution: bool = False
 
 
 class _RunBudgetState:
@@ -180,9 +194,18 @@ class _RunBudgetState:
         limits: CommitteeLimits,
         adapter: ModelAdapter,
         clock: Callable[[], float],
+        *,
+        fallback_adapter: ModelAdapter | None = None,
+        allow_provider_fallback: bool = False,
+        fallback_transfer_check: Callable[[], None] | None = None,
+        fallback_reserve_fn: Callable[[], None] | None = None,
     ) -> None:
         self.limits = limits
         self.adapter = adapter
+        self.fallback_adapter = fallback_adapter
+        self.allow_provider_fallback = allow_provider_fallback
+        self.fallback_transfer_check = fallback_transfer_check
+        self.fallback_reserve_fn = fallback_reserve_fn
         self.clock = clock
         self.run_started = clock()
         self.normal_calls_completed = 0
@@ -196,7 +219,7 @@ class _RunBudgetState:
         self.errors: list[CommitteeErrorRecord] = []
         self.validation_results: list[RoleValidationSummary] = []
 
-    def check_dispatch_allowed(self, *, is_retry: bool) -> ModelAdapterError | None:
+    def check_dispatch_allowed(self, *, is_retry: bool, active_adapter: ModelAdapter | None = None) -> ModelAdapterError | None:
         """Verify run-wide call, retry, token, and deadline caps before dispatch."""
         if self.halted:
             return ModelAdapterError(
@@ -262,7 +285,7 @@ class _RunBudgetState:
             )
 
         try:
-            self.adapter.budget.check_available()
+            (active_adapter or self.adapter).budget.check_available()
         except ModelAdapterError as exc:
             self.halted = True
             return exc
@@ -367,19 +390,38 @@ def _validate_challenge_compliance(
     )
 
 
+def _adapter_provider_id(adapter: ModelAdapter) -> str:
+    return str(getattr(adapter, "provider_id", None) or getattr(adapter, "model_mode", "unknown"))
+
+
+def _can_attempt_fallback(state: _RunBudgetState, category: str, retryable: bool) -> tuple[bool, bool]:
+    """Return (should_continue, use_fallback_provider) for attempt 2."""
+    if state.halted or state.retries_used >= state.limits.max_retries_per_run:
+        return False, False
+    if category in ("auth_or_entitlement", "missing_credentials", "budget_exceeded", "source_rights_denied"):
+        return False, False
+    if state.allow_provider_fallback and state.fallback_adapter is not None and category in FALLBACK_ELIGIBLE_CATEGORIES:
+        return True, True
+    if retryable and category in RETRYABLE_CATEGORIES:
+        return True, False
+    return False, False
+
+
 def _execute_with_run_retry(
     *,
     stage: CommitteeStage,
     role: CommitteeRole,
     state: _RunBudgetState,
-    call_fn: Callable[[], RoleExecutionResult[T]],
+    call_fn: Callable[[ModelAdapter], RoleExecutionResult[T]],
     compliance_fn: Callable[[T], OutputValidationResult],
 ) -> T | None:
-    """Execute a single committee call with at most 1 run-wide retry on retryable failure."""
+    """Execute a single committee call with at most 1 run-wide retry/fallback."""
     attempt = 1
+    use_fallback = False
     while True:
         is_retry = attempt > 1
-        gate_err = state.check_dispatch_allowed(is_retry=is_retry)
+        active_adapter = state.fallback_adapter if (is_retry and use_fallback and state.fallback_adapter is not None) else state.adapter
+        gate_err = state.check_dispatch_allowed(is_retry=is_retry, active_adapter=active_adapter)
         if gate_err is not None:
             state.errors.append(
                 CommitteeErrorRecord(
@@ -393,19 +435,58 @@ def _execute_with_run_retry(
             )
             return None
 
+        if is_retry and use_fallback:
+            # Destination-specific rights and fallback quota MUST pass before switching providers.
+            if state.fallback_transfer_check is not None:
+                try:
+                    state.fallback_transfer_check()
+                except Exception as exc:
+                    state.halted = True
+                    state.errors.append(
+                        CommitteeErrorRecord(
+                            stage=stage,
+                            role=role,
+                            category="source_rights_denied",
+                            message=str(exc)[:300],
+                            retryable=False,
+                            attempt=attempt,
+                        )
+                    )
+                    return None
+            if state.fallback_reserve_fn is not None:
+                try:
+                    state.fallback_reserve_fn()
+                except Exception as exc:
+                    state.halted = True
+                    cat = getattr(exc, "code", None) or "budget_exceeded"
+                    state.errors.append(
+                        CommitteeErrorRecord(
+                            stage=stage,
+                            role=role,
+                            category=str(cat),
+                            message=str(exc)[:300],
+                            retryable=False,
+                            attempt=attempt,
+                        )
+                    )
+                    return None
+
         if is_retry:
             state.retries_used += 1
 
         # Prevent adapter from performing a hidden extra retry once run-wide retry is spent.
-        adapter_has_retries = hasattr(state.adapter, "max_retries")
-        orig_adapter_retries = getattr(state.adapter, "max_retries", 0)
+        adapter_has_retries = hasattr(active_adapter, "max_retries")
+        orig_adapter_retries = getattr(active_adapter, "max_retries", 0)
         if adapter_has_retries and state.retries_used >= state.limits.max_retries_per_run:
-            setattr(state.adapter, "max_retries", 0)
+            setattr(active_adapter, "max_retries", 0)
 
+        active_provider = _adapter_provider_id(active_adapter)
+        active_model_req = active_adapter.model_id
+        fallback_flag = bool(is_retry and use_fallback)
         call_started = state.clock()
         state.total_calls_dispatched += 1
         try:
-            res = call_fn()
+            res = call_fn(active_adapter)
         except RoleValidationError as exc:
             elapsed_ms = round((state.clock() - call_started) * 1000, 2)
             state.call_records.append(
@@ -413,8 +494,11 @@ def _execute_with_run_retry(
                     stage=stage,
                     role=role,
                     attempt=attempt,
-                    model_id=state.adapter.model_id,
-                    model_mode=state.adapter.model_mode,
+                    model_id=active_model_req,
+                    model_mode=active_adapter.model_mode,
+                    provider_id=active_provider,
+                    model_requested=active_model_req,
+                    fallback_used=fallback_flag,
                     latency_ms=elapsed_ms,
                     input_tokens=0,
                     output_tokens=0,
@@ -434,7 +518,9 @@ def _execute_with_run_retry(
                     attempt=attempt,
                 )
             )
-            if state.retries_used < state.limits.max_retries_per_run and not state.halted:
+            should_retry, next_fallback = _can_attempt_fallback(state, "validation_failure", True)
+            if should_retry:
+                use_fallback = next_fallback
                 attempt += 1
                 continue
             return None
@@ -445,8 +531,11 @@ def _execute_with_run_retry(
                     stage=stage,
                     role=role,
                     attempt=attempt,
-                    model_id=state.adapter.model_id,
-                    model_mode=state.adapter.model_mode,
+                    model_id=active_model_req,
+                    model_mode=active_adapter.model_mode,
+                    provider_id=active_provider,
+                    model_requested=active_model_req,
+                    fallback_used=fallback_flag,
                     latency_ms=elapsed_ms,
                     input_tokens=0,
                     output_tokens=0,
@@ -466,21 +555,17 @@ def _execute_with_run_retry(
                     attempt=attempt,
                 )
             )
-            if exc.category in NON_RETRYABLE_CATEGORIES:
-                state.halted = True
+            should_retry, next_fallback = _can_attempt_fallback(state, exc.category, exc.retryable)
+            if not should_retry:
+                if exc.category in NON_RETRYABLE_CATEGORIES:
+                    state.halted = True
                 return None
-            if (
-                exc.retryable
-                and exc.category in RETRYABLE_CATEGORIES
-                and state.retries_used < state.limits.max_retries_per_run
-                and not state.halted
-            ):
-                attempt += 1
-                continue
-            return None
+            use_fallback = next_fallback
+            attempt += 1
+            continue
         finally:
             if adapter_has_retries:
-                setattr(state.adapter, "max_retries", orig_adapter_retries)
+                setattr(active_adapter, "max_retries", orig_adapter_retries)
 
         call_elapsed_s = state.clock() - call_started
         # Account for any internal retry the adapter itself performed.
@@ -489,6 +574,8 @@ def _execute_with_run_retry(
             state.total_calls_dispatched += res.attempts - 1
 
         state.record_usage(res.input_tokens, res.output_tokens, res.total_tokens)
+        res_provider = getattr(res, "provider_id", active_provider)
+        res_model_req = getattr(res, "model_requested", None) or active_model_req
 
         if call_elapsed_s > state.limits.per_call_deadline_s:
             state.call_records.append(
@@ -498,6 +585,9 @@ def _execute_with_run_retry(
                     attempt=attempt,
                     model_id=res.model_id,
                     model_mode=res.model_mode,
+                    provider_id=res_provider,
+                    model_requested=res_model_req,
+                    fallback_used=fallback_flag,
                     latency_ms=round(call_elapsed_s * 1000, 2),
                     input_tokens=res.input_tokens,
                     output_tokens=res.output_tokens,
@@ -520,7 +610,9 @@ def _execute_with_run_retry(
                     attempt=attempt,
                 )
             )
-            if state.retries_used < state.limits.max_retries_per_run and not state.halted:
+            should_retry, next_fallback = _can_attempt_fallback(state, "timeout", True)
+            if should_retry:
+                use_fallback = next_fallback
                 attempt += 1
                 continue
             return None
@@ -545,6 +637,9 @@ def _execute_with_run_retry(
                     attempt=attempt,
                     model_id=res.model_id,
                     model_mode=res.model_mode,
+                    provider_id=res_provider,
+                    model_requested=res_model_req,
+                    fallback_used=fallback_flag,
                     latency_ms=res.latency_ms,
                     input_tokens=res.input_tokens,
                     output_tokens=res.output_tokens,
@@ -564,7 +659,9 @@ def _execute_with_run_retry(
                     attempt=attempt,
                 )
             )
-            if state.retries_used < state.limits.max_retries_per_run and not state.halted:
+            should_retry, next_fallback = _can_attempt_fallback(state, "validation_failure", True)
+            if should_retry:
+                use_fallback = next_fallback
                 attempt += 1
                 continue
             return None
@@ -577,6 +674,9 @@ def _execute_with_run_retry(
                 attempt=attempt,
                 model_id=res.model_id,
                 model_mode=res.model_mode,
+                provider_id=res_provider,
+                model_requested=res_model_req,
+                fallback_used=fallback_flag,
                 latency_ms=res.latency_ms,
                 input_tokens=res.input_tokens,
                 output_tokens=res.output_tokens,
@@ -592,9 +692,24 @@ def run_research_committee(
     adapter: ModelAdapter,
     *,
     clock: Callable[[], float] = time.monotonic,
+    fallback_adapter: ModelAdapter | None = None,
+    allow_provider_fallback: bool = False,
+    fallback_transfer_check: Callable[[], None] | None = None,
+    fallback_reserve_fn: Callable[[], None] | None = None,
 ) -> CommitteeResult:
     """Execute the 7-call (3+3+1) bounded research committee for a single company."""
-    state = _RunBudgetState(limits=request.limits, adapter=adapter, clock=clock)
+    if fallback_adapter is not None and getattr(adapter, "budget", None) is not None:
+        # Enforce one shared token budget tracker across primary and fallback adapters.
+        fallback_adapter.budget = adapter.budget
+    state = _RunBudgetState(
+        limits=request.limits,
+        adapter=adapter,
+        clock=clock,
+        fallback_adapter=fallback_adapter,
+        allow_provider_fallback=allow_provider_fallback,
+        fallback_transfer_check=fallback_transfer_check,
+        fallback_reserve_fn=fallback_reserve_fn,
+    )
     verified_claims = _verified_claims(request.allowed_claims)
     allowed_calc_set = set(request.allowed_calc_ids)
     allowed_forecast_set = (
@@ -622,7 +737,7 @@ def run_research_committee(
             stage="initial",
             role=role,
             state=state,
-            call_fn=lambda ri=role_input: run_initial_analysis(ri, adapter),
+            call_fn=lambda active_adp, ri=role_input: run_initial_analysis(ri, active_adp),
             compliance_fn=lambda out: compliance_validate_argument(
                 out,
                 verified_claims,
@@ -652,8 +767,8 @@ def run_research_committee(
                 stage="challenge",
                 role=challenger_role,
                 state=state,
-                call_fn=lambda ri=role_input, ta=target_arg: run_cross_examination(
-                    ri, ta, adapter
+                call_fn=lambda active_adp, ri=role_input, ta=target_arg: run_cross_examination(
+                    ri, ta, active_adp
                 ),
                 compliance_fn=lambda out: _validate_challenge_compliance(
                     out,
@@ -685,7 +800,7 @@ def run_research_committee(
             stage="adjudication",
             role="cro",
             state=state,
-            call_fn=lambda: run_adjudication(cro_input, prior_list, challenges, adapter),
+            call_fn=lambda active_adp: run_adjudication(cro_input, prior_list, challenges, active_adp),
             compliance_fn=lambda out: compliance_validate_thesis(
                 out,
                 verified_claims,
@@ -716,6 +831,12 @@ def run_research_committee(
         outcome = "failed"
 
     elapsed_s = round(max(0.0, clock() - state.run_started), 4)
+    providers_used = {
+        rec.provider_id for rec in state.call_records if rec.provider_id != "unknown"
+    }
+    mixed_provider_execution = len(providers_used) > 1 or any(
+        rec.fallback_used for rec in state.call_records
+    )
     return CommitteeResult(
         run_id=request.run_id,
         company_id=request.company_id,
@@ -739,4 +860,5 @@ def run_research_committee(
         elapsed_seconds=elapsed_s,
         errors=state.errors,
         abstain_reason=abstain_reason,
+        mixed_provider_execution=mixed_provider_execution,
     )

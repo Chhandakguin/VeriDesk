@@ -152,6 +152,7 @@ def test_T_NFR06_04_error_classification_and_retry_policy(
     adapter = GeminiModelAdapter(
         settings=Settings(_env_file=None, gemini_api_key="dummy"),
         client=SimpleNamespace(models=FailingModels()),
+        max_retries=1,
     )
     with pytest.raises(ModelAdapterError) as exc_info:
         adapter.generate_structured("Prompt", _SampleOutput)
@@ -175,10 +176,14 @@ def test_T_NFR06_05_bounded_retry_recovers_on_transient_or_schema_error() -> Non
     adapter = GeminiModelAdapter(
         settings=Settings(_env_file=None, gemini_api_key="dummy"),
         client=SimpleNamespace(models=FlakySchemaModels()),
+        max_retries=1,
     )
     result = adapter.generate_structured("Prompt", _SampleOutput)
     assert result.attempts == 2
     assert result.parsed == _SampleOutput(label="recovered", count=3)
+
+    default_adapter = GeminiModelAdapter(settings=Settings(_env_file=None, gemini_api_key="dummy"))
+    assert default_adapter.max_retries == 0
 
 
 def test_T_NFR06_06_per_call_deadline_stops_retry() -> None:
@@ -196,6 +201,7 @@ def test_T_NFR06_06_per_call_deadline_stops_retry() -> None:
         settings=Settings(_env_file=None, gemini_api_key="dummy"),
         client=SimpleNamespace(models=Always503Models()),
         per_call_deadline_s=20.0,
+        max_retries=1,
         clock=lambda: next(times),
     )
     with pytest.raises(ModelAdapterError) as exc_info:

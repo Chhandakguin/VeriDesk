@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     model_mode: Literal["mock", "live"] = "mock"
     gemini_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
     gemini_model: str = ""
+    gemini_destination: Literal["gemini_unpaid", "gemini_paid"] = "gemini_unpaid"
+    groq_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
+    groq_model: str = "openai/gpt-oss-20b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_destination: Literal["groq_standard", "groq_zdr"] = "groq_standard"
     database_path: str = "promptwaves.db"
     daily_usd_cap: Decimal = Decimal("0")
     demo_passcode: SecretStr = Field(default=SecretStr(""), repr=False)

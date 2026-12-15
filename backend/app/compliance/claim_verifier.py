@@ -506,6 +506,52 @@ def _load_edgar_company_facts(
     return facts, dict(ingested.unverified_metrics), None
 
 
+_SYNTHETIC_COMPANY_IDS: frozenset[str] = frozenset({"FICT_IND_01", "FICT_FIN_01", "FICT_IND_02"})
+_REAL_COMPANY_IDS: frozenset[str] = frozenset({"ICICIBANK", "HDFCBANK"})
+
+
+def resolve_claim_backing_sources(
+    claim_text: str,
+    company_id: str | None,
+    used_sources: set[str],
+) -> tuple[list[str], bool]:
+    """Resolve durable backing source IDs and return whether claim is strictly synthetic-only."""
+    all_sources = set(used_sources)
+    references_real_or_unregistered = any(sid != FICTIONAL_SOURCE_ID for sid in all_sources)
+    saw_synthetic = False
+
+    if company_id in _REAL_COMPANY_IDS:
+        references_real_or_unregistered = True
+        all_sources.add(SEC_SOURCE_ID)
+    elif company_id in _SYNTHETIC_COMPANY_IDS:
+        saw_synthetic = True
+    elif company_id is not None:
+        references_real_or_unregistered = True
+
+    for clause in split_claim_clauses(claim_text):
+        norm = inspect_text(clause).normalized_text
+        text_company, unsupported_name = _detect_company_in_text(norm)
+        if text_company in _REAL_COMPANY_IDS:
+            references_real_or_unregistered = True
+            all_sources.add(SEC_SOURCE_ID)
+        elif unsupported_name is not None:
+            references_real_or_unregistered = True
+        elif text_company in _SYNTHETIC_COMPANY_IDS:
+            saw_synthetic = True
+        elif not all_sources and company_id is None:
+            references_real_or_unregistered = True
+
+    if saw_synthetic and not references_real_or_unregistered:
+        all_sources.add(FICTIONAL_SOURCE_ID)
+
+    is_synthetic_only = (
+        not references_real_or_unregistered
+        and bool(all_sources)
+        and all_sources == {FICTIONAL_SOURCE_ID}
+    )
+    return sorted(all_sources), is_synthetic_only
+
+
 def is_claim_verifier_ready(fixtures_dir: Path, register: SourceRightsRegister) -> bool:
     """Return True iff deterministic verification sources validate under current rights."""
     if not all(

@@ -80,7 +80,7 @@ def test_claim_inputs_idempotency_modes_and_session_isolation(tmp_path: Path) ->
             json={"claim_text": "XYZ net profit was 100 INR", "company_id": "UNKNOWN_CORP"},
         ).status_code == 404
 
-        # Execution mode conflicts -> 422 CONFLICTING_EXECUTION_MODE; live/replay -> 503 fail closed
+        # Execution mode conflicts -> 422 CONFLICTING_EXECUTION_MODE; real-data live -> 403; unconfigured synthetic live -> 503; missing replay -> 404
         for idx, body in enumerate(
             (
                 {"claim_text": "ICICI net profit", "execution_mode": "replay"},
@@ -95,16 +95,28 @@ def test_claim_inputs_idempotency_modes_and_session_isolation(tmp_path: Path) ->
             assert r_conf.status_code == 422
             assert r_conf.json()["detail"]["code"] == "CONFLICTING_EXECUTION_MODE"
 
-        assert client_a.post(
+        r_live_real = client_a.post(
             "/api/v1/claims/verify",
             headers={"Idempotency-Key": "idem-live-dis"},
             json={"claim_text": "ICICI Bank FY2026 net profit was 542,077,028,000 INR", "execution_mode": "live"},
-        ).status_code == 503
-        assert client_a.post(
+        )
+        assert r_live_real.status_code == 403
+        assert r_live_real.json()["detail"]["code"] == "SOURCE_RIGHTS_DENIED"
+
+        r_live_synth = client_a.post(
+            "/api/v1/claims/verify",
+            headers={"Idempotency-Key": "idem-live-synth-unconf"},
+            json={"claim_text": "FICT_IND_01 synthetic revenue grew", "company_id": "FICT_IND_01", "execution_mode": "live"},
+        )
+        assert r_live_synth.status_code == 503
+
+        r_rep_missing = client_a.post(
             "/api/v1/claims/verify",
             headers={"Idempotency-Key": "idem-rep-dis"},
             json={"claim_text": "ICICI Bank FY2026 net profit was 542,077,028,000 INR", "execution_mode": "replay", "replay_verification_id": "clmv_1"},
-        ).status_code == 503
+        )
+        assert r_rep_missing.status_code == 404
+        assert r_rep_missing.json()["detail"]["code"] == "REPLAY_NOT_FOUND"
 
         # Valid synchronous verification + idempotency reuse & conflict + GET polling + cross-session 404
         payload = {"claim_text": "ICICI Bank FY2026 net profit was 542,077,028,000 INR", "company_id": "ICICIBANK"}

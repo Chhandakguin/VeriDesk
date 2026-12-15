@@ -11,20 +11,45 @@ import threading
 import time
 import uuid
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
+from backend.app.agents.adapter import (
+    GeminiModelAdapter,
+    GroqModelAdapter,
+    ModelAdapter,
+    ModelAdapterError,
+    TokenBudgetTracker,
+)
 from backend.app.config import Settings
-from backend.app.education.brief import render_investor_brief
+from backend.app.compliance.claim_verifier import (
+    is_claim_verifier_ready,
+    resolve_claim_backing_sources,
+    verify_claim_deterministic,
+)
 from backend.app.compliance.shocks import inspect_shock
+from backend.app.compliance.url_security import UrlSecurityError, validate_outbound_https_url
+from backend.app.education.brief import render_investor_brief
+from backend.app.orchestration.committee import FALLBACK_ELIGIBLE_CATEGORIES
 from backend.app.orchestration.real_pipeline import (
     SUPPORTED_REAL_COMPANIES,
     get_supported_real_companies,
+)
+from backend.app.orchestration.replay import (
+    CLAIM_AI_PROMPT_VERSION,
+    CLAIM_AI_SYSTEM_INSTRUCTION,
+    ClaimLiveSynthesis,
+    ReplayIntegrityError,
+    build_claim_replay_manifest_record,
+    build_run_replay_manifest_record,
+    verify_and_prepare_claim_replay,
+    verify_and_prepare_run_replay,
 )
 from backend.app.orchestration.shocks import compare_bundles
 from backend.app.orchestration.budget import ApplicationBudgetGate, BudgetExhaustedError
@@ -161,6 +186,34 @@ class CreateShockRequest(StrictModel):
     text: NonEmptyStr = Field(min_length=1, max_length=12000)
     source_hint: str | None = Field(default=None, max_length=512)
     mode: Literal["controlled", "current"] = "controlled"
+
+
+class VerifyClaimRequest(StrictModel):
+    """POST /api/v1/claims/verify bounded claim verification contract."""
+
+    claim_text: NonEmptyStr = Field(min_length=3, max_length=2000)
+    company_id: Identifier | None = None
+    as_of: date | None = None
+    source_url: str | None = Field(default=None, max_length=512)
+    execution_mode: ExecutionMode | None = None
+    allow_provider_fallback: bool | None = None
+    replay_verification_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def _validate_claim_modes(self) -> "VerifyClaimRequest":
+        if self.execution_mode == "replay" and self.replay_verification_id is None:
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: execution_mode='replay' requires replay_verification_id."
+            )
+        if self.execution_mode != "replay" and self.replay_verification_id is not None:
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: replay_verification_id is only allowed when execution_mode='replay'."
+            )
+        if self.allow_provider_fallback is True and self.execution_mode != "live":
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: allow_provider_fallback=true is only valid with execution_mode='live'."
+            )
+        return self
 
 class CreateShockResponse(StrictModel):
     shock_id: Identifier
@@ -483,10 +536,38 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
                 ingest_edgar_snapshot(symbol, register=register)
         except (SecEdgarError, OSError, ValueError, KeyError):
             filings_ready = False
+    claims_ready = bool(db_ok and filings_ready and is_claim_verifier_ready(state.fixtures_dir, register))
+    snap = budget.snapshot()
+    synthetic_ai_rights_ok = bool(
+        register.is_operation_permitted("fictional_fixture", "model_transfer")
+        and register.is_destination_transfer_permitted(
+            "fictional_fixture",
+            settings.gemini_destination,
+            real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+        )
+    )
+    ai_credentials_ready = bool(
+        settings.gemini_api_key.get_secret_value().strip()
+        and settings.gemini_model.strip()
+    )
+    budget_capacity_ok = bool(
+        snap.rpd_used < snap.rpd_limit
+        and snap.rpm_used < snap.rpm_limit
+        and snap.input_tpm_used < snap.input_tpm_limit
+    )
+    ai_ready = bool(db_ok and ai_credentials_ready and synthetic_ai_rights_ok and budget_capacity_ok)
+    real_ai_transfer_permitted = bool(
+        settings.enable_real_ai_transfer
+        and register.is_destination_transfer_permitted(
+            "sec_edgar",
+            settings.gemini_destination,
+            real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+        )
+    )
     capabilities = {
         "filings": bool(filings_ready),
-        "claims": False,
-        "ai": False,
+        "claims": claims_ready,
+        "ai": ai_ready,
         "forecasts": False,
         "backtests": False,
     }
@@ -495,12 +576,15 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
-    snap = budget.snapshot()
     return {
         "ready": ready,
         "db_ok": db_ok,
         "data_mode": settings.data_mode,
         "real_mode_available": real_mode_available,
+        "real_data_ai_transfer_enabled": real_ai_transfer_permitted,
+        "fallback_provider_configured": bool(
+            settings.groq_api_key.get_secret_value().strip() and settings.groq_model.strip()
+        ),
         "capabilities": capabilities,
         "supported_real_companies": sorted(SUPPORTED_REAL_COMPANIES),
         "model_mode": settings.model_mode,
@@ -731,16 +815,251 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
             code="CONFLICTING_EXECUTION_MODE",
             message="allow_provider_fallback=true is only permitted when execution mode resolves to 'live'.",
         )
+
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+
     if requested_mode == "replay":
-        raise _api_error(
-            503,
-            code="replay_not_enabled",
-            message="Replay execution mode is not yet enabled in this milestone.",
+        replay_run_id = payload.replay_run_id or ""
+        if payload.data_mode == "real" and not settings.enable_real_ai_transfer:
+            # Fixture/public replays stay permitted; real-mode replay still honors real rights check below.
+            pass
+        normalized_replay_hash = canonical_hash(
+            {
+                "company_ids": payload.company_ids,
+                "as_of": (
+                    payload.as_of.astimezone(timezone.utc).isoformat()
+                    if payload.as_of is not None and payload.as_of.tzinfo is not None
+                    else payload.as_of.replace(tzinfo=timezone.utc).isoformat()
+                    if payload.as_of is not None
+                    else None
+                ),
+                "data_mode": payload.data_mode,
+                "model_mode": effective_model_mode,
+                "deterministic_only": effective_deterministic_only,
+                "requested_mode": "replay",
+                "allow_provider_fallback": payload.allow_provider_fallback,
+                "replay_run_id": replay_run_id,
+            }
+        )
+        with connect(state.db_path) as conn:
+            existing_replay = conn.execute(
+                "SELECT run_id, status, manifest_json FROM runs WHERE session_id = ? AND idempotency_key = ?",
+                (session_id, idempotency_key.strip()),
+            ).fetchone()
+        if existing_replay is not None:
+            existing_manifest = json.loads(existing_replay["manifest_json"]) if existing_replay["manifest_json"] else {}
+            if existing_manifest.get("request_body_hash") != normalized_replay_hash:
+                raise _api_error(409, code="idempotency_conflict", message="Idempotency-Key reused with different request body.")
+            return CreateRunResponse(
+                run_id=existing_replay["run_id"],
+                status=existing_replay["status"],
+                status_url=f"/api/v1/runs/{existing_replay['run_id']}",
+            )
+
+        policy = InstitutionalPolicy()
+        try:
+            verified_replay = verify_and_prepare_run_replay(
+                repo,
+                replay_run_id=replay_run_id,
+                session_id=session_id,
+                settings=settings,
+                register=register,
+                policy=policy,
+            )
+        except ReplayIntegrityError as exc:
+            raise _api_error(exc.status_code, code=exc.code, message=exc.message, stage="compliance") from exc
+
+        manifest_row = verified_replay["manifest_row"]
+        parent_bundle = verified_replay["parent_bundle"]
+        parent_run = parent_bundle["run"]
+        if parent_run.company_ids != payload.company_ids:
+            raise _api_error(
+                409,
+                code="REPLAY_INTEGRITY_MISMATCH",
+                message="Requested company_ids do not match pinned replay run.",
+                stage="compliance",
+            )
+        if not state.rate_limiter.check_and_record(session_id):
+            raise _api_error(429, code="rate_limit_exceeded", message="Too many run creation requests for this session.", retryable=True)
+
+        replay_now = datetime.now(timezone.utc)
+        new_run_id = f"run_{uuid.uuid4().hex[:12]}"
+        cloned_forecasts = [
+            f.model_copy(update={"forecast_id": f"fc_{uuid.uuid4().hex[:12]}", "run_id": new_run_id})
+            for f in verified_replay["forecasts"]
+        ]
+        fc_map = {
+            orig.forecast_id: cloned.forecast_id
+            for orig, cloned in zip(verified_replay["forecasts"], cloned_forecasts)
+        }
+        arg_map: dict[str, str] = {}
+        cloned_args = []
+        for a in verified_replay["arguments"]:
+            new_arg_id = f"arg-{hashlib.sha256(f'{new_run_id}:{a.role}:{a.argument_id}'.encode()).hexdigest()[:16]}"
+            arg_map[a.argument_id] = new_arg_id
+            cloned_args.append(a.model_copy(update={"argument_id": new_arg_id}))
+        ch_map: dict[str, str] = {}
+        cloned_challenges: list[dict[str, Any]] = []
+        for c in verified_replay["challenges"]:
+            old_ch_id = str(c["challenge_id"])
+            ch_role = c.get("challenger_role")
+            new_ch_id = f"chg-{hashlib.sha256(f'{new_run_id}:{ch_role}:{old_ch_id}'.encode()).hexdigest()[:16]}"
+            ch_map[old_ch_id] = new_ch_id
+            c_copy = dict(c)
+            c_copy["challenge_id"] = new_ch_id
+            if c_copy.get("target_argument_id") in arg_map:
+                c_copy["target_argument_id"] = arg_map[c_copy["target_argument_id"]]
+            cloned_challenges.append(c_copy)
+        cloned_thesis = verified_replay["thesis"]
+        if cloned_thesis is not None:
+            mapped_fc = (
+                fc_map.get(cloned_thesis.selected_forecast_id, cloned_thesis.selected_forecast_id)
+                if cloned_thesis.selected_forecast_id is not None
+                else None
+            )
+            cloned_thesis = cloned_thesis.model_copy(
+                update={
+                    "run_id": new_run_id,
+                    "selected_forecast_id": mapped_fc,
+                    "addressed_challenge_ids": [
+                        ch_map.get(cid, cid) for cid in cloned_thesis.addressed_challenge_ids
+                    ],
+                }
+            )
+        cloned_portfolio = verified_replay["portfolio"]
+        if cloned_portfolio is not None:
+            new_pf_id = f"pf_{uuid.uuid4().hex[:12]}"
+            cloned_positions = [
+                p.model_copy(update={"portfolio_id": new_pf_id})
+                for p in cloned_portfolio.positions
+            ]
+            cloned_portfolio = cloned_portfolio.model_copy(
+                update={
+                    "portfolio_id": new_pf_id,
+                    "run_id": new_run_id,
+                    "positions": cloned_positions,
+                }
+            )
+
+        current_usage = {
+            "model_mode": parent_run.model_mode,
+            "provider_id": "replay",
+            "model_id": parent_run.model_id,
+            "mixed_provider_execution": False,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "calls_dispatched": 0,
+            "retries_used": 0,
+        }
+        parent_manifest = dict(parent_bundle.get("manifest") or {})
+        replay_manifest_payload = {
+            **parent_manifest,
+            "challenges": cloned_challenges,
+            "request_body_hash": normalized_replay_hash,
+            "pipeline_stage": "completed",
+            "outcome": parent_manifest.get("outcome", "complete"),
+            "requested_mode": "replay",
+            "actual_mode": "replay",
+            "replay_run_id": replay_run_id,
+            "source_ids": list(manifest_row["source_ids"]),
+            "original_provider": manifest_row["provider_id"],
+            "original_model": manifest_row["model_id"],
+            "original_executed_at": manifest_row["original_executed_at"],
+            "original_usage": manifest_row["original_usage"],
+            "replayed_at": replay_now.isoformat(),
+            "current_usage": current_usage,
+            "provenance": {"mixed_provider_execution": False, "calls": []},
+        }
+        replay_run_model = ResearchRun(
+            run_id=new_run_id,
+            session_id=session_id,
+            company_ids=list(parent_run.company_ids),
+            as_of=parent_run.as_of,
+            data_mode=parent_run.data_mode,
+            model_mode=parent_run.model_mode,
+            status="queued",
+            stage="queued",
+            model_id=parent_run.model_id,
+            prompt_version=parent_run.prompt_version,
+            policy_hash=parent_run.policy_hash,
+            snapshot_hash=parent_run.snapshot_hash,
+            feature_hash=parent_run.feature_hash,
+            portfolio_input_hash=parent_run.portfolio_input_hash,
+            created_at=replay_now,
+            idempotency_key=idempotency_key.strip(),
+        )
+        repo.create_run(replay_run_model, manifest=replay_manifest_payload)
+        chained_replay_manifest = build_run_replay_manifest_record(
+            run_id=new_run_id,
+            session_id=session_id,
+            company_id=parent_run.company_ids[0],
+            data_mode=parent_run.data_mode,
+            execution_mode=str(manifest_row["execution_mode"]),
+            source_ids=list(manifest_row["source_ids"]),
+            replay_inputs=verified_replay["frozen"],
+            snapshot_hash=parent_run.snapshot_hash,
+            feature_hash=parent_run.feature_hash,
+            portfolio_input_hash=parent_run.portfolio_input_hash,
+            prompt_version=parent_run.prompt_version,
+            model_id=parent_run.model_id,
+            provider_id=manifest_row["provider_id"],
+            settings=settings,
+            policy=policy,
+            executed_at=datetime.fromisoformat(manifest_row["original_executed_at"]),
+            usage=manifest_row["original_usage"],
+            arguments=cloned_args,
+            challenges=cloned_challenges,
+            thesis=cloned_thesis,
+            forecasts=cloned_forecasts,
+            portfolio=cloned_portfolio,
+        )
+        repo.commit_validated_bundle(
+            session_id=session_id,
+            run_id=new_run_id,
+            terminal_status="completed",
+            completed_at=replay_now,
+            arguments=cloned_args,
+            thesis=cloned_thesis,
+            forecasts=cloned_forecasts,
+            portfolio=cloned_portfolio,
+            run_claims=[
+                {
+                    "claim_id": rc["claim_id"],
+                    "admission_status": rc["admission_status"],
+                    "reason": rc.get("reason"),
+                }
+                for rc in parent_bundle.get("run_claims", [])
+                if rc.get("claim_id")
+            ],
+            constraints=parent_manifest.get("risk_eligibility") or {},
+            manifest=replay_manifest_payload,
+            usage=current_usage,
+            replay_inputs=verified_replay["frozen"],
+            replay_manifest=chained_replay_manifest,
+        )
+        return CreateRunResponse(
+            run_id=new_run_id,
+            status="completed",
+            status_url=f"/api/v1/runs/{new_run_id}",
         )
 
     if effective_model_mode == "live" and not effective_deterministic_only:
-        if not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip():
+        if getattr(state, "adapter_override", None) is None and (
+            not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip()
+        ):
             raise _api_error(503, code="live_model_unconfigured", message="Live Gemini model credentials or model ID missing.")
+        if payload.data_mode == "fixture" and not register.is_destination_transfer_permitted(
+            "fictional_fixture",
+            settings.gemini_destination,
+            real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+        ):
+            raise _api_error(
+                403,
+                code="SOURCE_RIGHTS_DENIED",
+                message=f"Destination AI transfer to '{settings.gemini_destination}' is denied for 'fictional_fixture'.",
+                stage="compliance",
+            )
 
     company_id = payload.company_ids[0]
     explicit_as_of = payload.as_of is not None
@@ -852,8 +1171,11 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
                 data_mode=payload.data_mode,
                 model_mode=effective_model_mode,
                 adapter_override=getattr(state, "adapter_override", None),
+                fallback_adapter_override=getattr(state, "fallback_adapter_override", None),
                 real_providers=getattr(state, "real_providers", None),
                 deterministic_only=effective_deterministic_only,
+                allow_provider_fallback=payload.allow_provider_fallback,
+                requested_mode=requested_mode,
             )
         )
     except IdempotencyConflictError as exc:
@@ -1062,7 +1384,8 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "failed": 100,
     }.get(run.stage, 0)
     run_requested_mode, run_actual_mode = _run_mode_summary(run, manifest)
-    return {
+    provenance = manifest.get("provenance") or {"mixed_provider_execution": False, "calls": []}
+    out: dict[str, Any] = {
         "run_id": run.run_id,
         "parent_id": run.parent_id,
         "company_ids": list(run.company_ids),
@@ -1076,6 +1399,7 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "mode": {"data_mode": run.data_mode, "model_mode": run.model_mode},
         "requested_mode": run_requested_mode,
         "actual_mode": run_actual_mode,
+        "provenance": provenance,
         "errors": run.error.model_dump(mode="json") if run.error else None,
         "usage": bundle.get("usage"),
         "manifest": manifest,
@@ -1086,6 +1410,19 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "brief": render_investor_brief(bundle),
         "stage_events": [e.model_dump(mode="json") for e in bundle["stage_events"]],
     }
+    if run_requested_mode == "replay":
+        out.update(
+            {
+                "replay_run_id": manifest.get("replay_run_id"),
+                "original_provider": manifest.get("original_provider"),
+                "original_model": manifest.get("original_model"),
+                "original_executed_at": manifest.get("original_executed_at"),
+                "original_usage": manifest.get("original_usage"),
+                "replayed_at": manifest.get("replayed_at"),
+                "current_usage": manifest.get("current_usage") or bundle.get("usage"),
+            }
+        )
+    return out
 
 
 @router.get("/runs/{run_id}/evidence")
@@ -1198,7 +1535,7 @@ def export_run_bundle(
     raw_manifest = bundle.get("manifest") or {}
     manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}
     export_requested_mode, export_actual_mode = _run_mode_summary(run, manifest)
-    return {
+    export_out: dict[str, Any] = {
         "schema_version": "1.0",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "run_id": run.run_id,
@@ -1209,6 +1546,7 @@ def export_run_bundle(
         "model_mode": run.model_mode,
         "requested_mode": export_requested_mode,
         "actual_mode": export_actual_mode,
+        "provenance": manifest.get("provenance") or {"mixed_provider_execution": False, "calls": []},
         "manifest": manifest,
         "usage": bundle.get("usage"),
         "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,
@@ -1220,3 +1558,619 @@ def export_run_bundle(
         "raw_prices_redacted": True if run.data_mode == "real" else manifest.get("raw_prices_redacted", False),
         "attributions": manifest.get("attributions", []),
     }
+    if export_requested_mode == "replay":
+        export_out.update(
+            {
+                "replay_run_id": manifest.get("replay_run_id"),
+                "original_provider": manifest.get("original_provider"),
+                "original_model": manifest.get("original_model"),
+                "original_executed_at": manifest.get("original_executed_at"),
+                "original_usage": manifest.get("original_usage"),
+                "replayed_at": manifest.get("replayed_at"),
+                "current_usage": manifest.get("current_usage") or bundle.get("usage"),
+            }
+        )
+    return export_out
+
+
+_SUPPORTED_CLAIM_COMPANIES: frozenset[str] = frozenset(
+    {"ICICIBANK", "HDFCBANK", "FICT_IND_01", "FICT_FIN_01", "FICT_IND_02"}
+)
+
+
+def _apply_claim_read_policy(
+    response_payload: dict[str, Any],
+    source_ids: list[str],
+    register: SourceRightsRegister,
+) -> dict[str, Any]:
+    """Enforce current-policy display, derived_output, and excerpts redaction on claim results."""
+    has_refs = bool(response_payload.get("evidence_refs")) or response_payload.get("verdict") in (
+        "verified",
+        "contradicted",
+    )
+    for sid in sorted(set(source_ids)):
+        try:
+            register.require_operation_permitted(sid, "display")
+            if has_refs:
+                register.require_operation_permitted(sid, "derived_output")
+        except SourceRightsError as exc:
+            raise _api_error(
+                403,
+                code="SOURCE_RIGHTS_DENIED",
+                message=f"Access denied by current source rights policy for '{sid}' ({exc.operation}={exc.state}).",
+                stage="compliance",
+            ) from exc
+
+    filtered = dict(response_payload)
+    excerpts_cache = {
+        sid: register.is_operation_permitted(sid, "excerpts") for sid in set(source_ids)
+    }
+
+    def _redact_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in refs:
+            copy_item = dict(item)
+            sid = str(copy_item.get("source_id") or "")
+            allowed = excerpts_cache.get(sid, register.is_operation_permitted(sid, "excerpts"))
+            copy_item["excerpts_redacted"] = not allowed
+            if not allowed:
+                copy_item["permitted_excerpt"] = None
+            entry = register.get(sid)
+            if entry is not None:
+                copy_item["rights_display"] = entry.permissions.display
+                copy_item["rights_export"] = entry.permissions.export
+            out.append(copy_item)
+        return out
+
+    filtered["evidence_refs"] = _redact_refs(list(filtered.get("evidence_refs") or []))
+    sub_claims = []
+    for sub in filtered.get("sub_claims") or []:
+        sub_copy = dict(sub)
+        sub_copy["evidence_refs"] = _redact_refs(list(sub_copy.get("evidence_refs") or []))
+        sub_claims.append(sub_copy)
+    filtered["sub_claims"] = sub_claims
+    return filtered
+
+
+@router.post("/claims/verify")
+def verify_claim(
+    payload: VerifyClaimRequest,
+    request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: dict[str, Any] = Depends(_require_session),
+) -> Any:
+    """Verify a bounded claim in offline, live (synthetic-only), or replay mode."""
+    _check_same_origin(request)
+    if not idempotency_key or not idempotency_key.strip():
+        raise _api_error(400, code="missing_idempotency_key", message="Idempotency-Key header is required.")
+    try:
+        validate_identifier(idempotency_key)
+    except ValueError as exc:
+        raise _api_error(
+            422,
+            code="invalid_idempotency_key",
+            message="Idempotency-Key header must be a valid identifier (1-128 chars: A-Z, a-z, 0-9, ., _, :, -).",
+        ) from exc
+
+    state = _get_state(request)
+    settings: Settings = state.settings
+    repo: ResearchRepository = state.repo
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    session_id = session["session_id"]
+
+    if payload.source_url is not None:
+        try:
+            validate_outbound_https_url(
+                payload.source_url,
+                enable_url_fetch=settings.enable_url_fetch,
+                register=register,
+            )
+        except UrlSecurityError as exc:
+            raise _api_error(exc.status_code, code=exc.code, message=str(exc), stage="compliance") from exc
+
+    requested_mode: ExecutionMode = payload.execution_mode or "offline"
+    if payload.company_id is not None and payload.company_id not in _SUPPORTED_CLAIM_COMPANIES:
+        raise _api_error(
+            404,
+            code="unknown_company",
+            message=f"Company '{payload.company_id}' is not in the verified snapshot/fixture universe.",
+        )
+
+    trimmed_idem = idempotency_key.strip()
+    body_hash = canonical_hash(
+        {
+            "claim_text": payload.claim_text.strip(),
+            "company_id": payload.company_id,
+            "as_of": payload.as_of.isoformat() if payload.as_of is not None else None,
+            "source_url": payload.source_url,
+            "execution_mode": requested_mode,
+            "allow_provider_fallback": payload.allow_provider_fallback,
+            "replay_verification_id": payload.replay_verification_id,
+        },
+        exclude_keys=frozenset(),
+    )
+
+    repo.purge_expired_or_revoked_evidence(register)
+    with state.submission_lock:
+        existing = repo.get_claim_verification_by_idempotency(
+            session_id=session_id,
+            idempotency_key=trimmed_idem,
+        )
+        if existing is not None:
+            if existing["request_body_hash"] != body_hash:
+                raise _api_error(
+                    409,
+                    code="idempotency_conflict",
+                    message="Idempotency-Key reused with different request body.",
+                )
+            filtered_existing = _apply_claim_read_policy(existing["response"], existing["source_ids"], register)
+            if requested_mode == "live":
+                return JSONResponse(status_code=202, content=filtered_existing)
+            return filtered_existing
+
+        claim_limiter = getattr(state, "claim_rate_limiter", state.rate_limiter)
+        if not claim_limiter.check_and_record(session_id):
+            raise _api_error(
+                429,
+                code="rate_limit_exceeded",
+                message="Too many verification requests for this session.",
+                retryable=True,
+            )
+
+        policy = InstitutionalPolicy()
+        data_mode = str(session.get("mode") or "fixture")
+
+        if requested_mode == "replay":
+            replay_vid = payload.replay_verification_id or ""
+            try:
+                prepared = verify_and_prepare_claim_replay(
+                    repo,
+                    replay_verification_id=replay_vid,
+                    session_id=session_id,
+                    claim_text=payload.claim_text,
+                    company_id=payload.company_id,
+                    as_of=payload.as_of.isoformat() if payload.as_of is not None else None,
+                    source_url=payload.source_url,
+                    settings=settings,
+                    register=register,
+                    policy=policy,
+                )
+            except ReplayIntegrityError as exc:
+                raise _api_error(exc.status_code, code=exc.code, message=exc.message, stage="compliance") from exc
+
+            manifest_row = prepared["manifest_row"]
+            pinned = dict(prepared["pinned_response"])
+            source_list = list(manifest_row["source_ids"])
+            replayed_now = datetime.now(timezone.utc)
+            new_vid = f"clmv_{uuid.uuid4().hex[:12]}"
+            zero_usage = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "calls_dispatched": 0,
+            }
+            replay_response = {
+                **pinned,
+                "verification_id": new_vid,
+                "status": "completed",
+                "status_url": f"/api/v1/claims/verify/{new_vid}",
+                "requested_mode": "replay",
+                "actual_mode": "replay",
+                "replay_verification_id": replay_vid,
+                "original_provider": manifest_row["provider_id"],
+                "original_model": manifest_row["model_id"],
+                "original_executed_at": manifest_row["original_executed_at"],
+                "original_usage": manifest_row["original_usage"],
+                "replayed_at": replayed_now.isoformat(),
+                "current_usage": zero_usage,
+                "usage": zero_usage,
+                "provenance": {"mixed_provider_execution": False, "calls": []},
+            }
+            chained_claim_manifest = build_claim_replay_manifest_record(
+                verification_id=new_vid,
+                session_id=session_id,
+                data_mode=data_mode,
+                execution_mode=str(manifest_row["execution_mode"]),
+                source_ids=source_list,
+                claim_text=payload.claim_text,
+                company_id=payload.company_id,
+                as_of=payload.as_of.isoformat() if payload.as_of is not None else None,
+                source_url=payload.source_url,
+                model_id=manifest_row["model_id"],
+                provider_id=manifest_row["provider_id"],
+                settings=settings,
+                policy=policy,
+                executed_at=datetime.fromisoformat(manifest_row["original_executed_at"]),
+                usage=manifest_row["original_usage"],
+                response_payload=replay_response,
+                prompt_version=manifest_row["prompt_version"],
+            )
+            repo.save_claim_verification(
+                verification_id=new_vid,
+                session_id=session_id,
+                idempotency_key=trimmed_idem,
+                request_body_hash=body_hash,
+                company_id=payload.company_id,
+                status="completed",
+                requested_mode="replay",
+                actual_mode="replay",
+                data_mode=data_mode,
+                verdict=str(replay_response["verdict"]),
+                source_ids=source_list,
+                response_payload=replay_response,
+                created_at=replayed_now,
+            )
+            repo.save_replay_manifest(chained_claim_manifest, created_at=replayed_now)
+            return _apply_claim_read_policy(replay_response, source_list, register)
+
+        verification_id = f"clmv_{uuid.uuid4().hex[:12]}"
+        det_actual: ExecutionMode = "offline"
+        base_result, used_sources = verify_claim_deterministic(
+            verification_id=verification_id,
+            claim_text=payload.claim_text,
+            company_id=payload.company_id,
+            as_of=payload.as_of,
+            fixtures_dir=state.fixtures_dir,
+            register=register,
+            requested_mode=requested_mode,
+            actual_mode=det_actual,
+            data_mode=data_mode,
+        )
+        source_list, is_synthetic_only = resolve_claim_backing_sources(
+            payload.claim_text,
+            payload.company_id,
+            used_sources,
+        )
+
+        if requested_mode == "live":
+            # Keep real financial data and non-fixture text strictly blocked from live AI transfer.
+            if data_mode == "real" or not is_synthetic_only:
+                raise _api_error(
+                    403,
+                    code="SOURCE_RIGHTS_DENIED",
+                    message="Live AI claim transfer is disabled for real financial company data and unverified non-fixture sources.",
+                    stage="compliance",
+                )
+            for sid in source_list:
+                if sid != "fictional_fixture" or not register.is_destination_transfer_permitted(
+                    sid,
+                    settings.gemini_destination,
+                    real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+                ):
+                    raise _api_error(
+                        403,
+                        code="SOURCE_RIGHTS_DENIED",
+                        message=f"Destination AI transfer is denied for source '{sid}'.",
+                        stage="compliance",
+                    )
+
+            primary_adapter: ModelAdapter = (
+                getattr(state, "adapter_override", None)
+                or GeminiModelAdapter(settings=settings, max_retries=0)
+            )
+            if getattr(state, "adapter_override", None) is None and (
+                not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip()
+            ):
+                raise _api_error(
+                    503,
+                    code="live_model_unconfigured",
+                    message="Live Gemini model credentials or model ID missing.",
+                )
+
+            try:
+                state.budget_gate.check_and_reserve_run(
+                    planned_calls=2 if payload.allow_provider_fallback else 1,
+                    estimated_input_tokens=4_000,
+                )
+            except BudgetExhaustedError as exc:
+                raise _api_error(429, code=exc.code, message=exc.message, retryable=True) from exc
+
+            fallback_adapter: ModelAdapter | None = None
+            if payload.allow_provider_fallback is True:
+                fallback_adapter = (
+                    getattr(state, "fallback_adapter_override", None)
+                    or GroqModelAdapter(settings=settings)
+                )
+                if getattr(primary_adapter, "budget", None) is None:
+                    primary_adapter.budget = TokenBudgetTracker()
+                fallback_adapter.budget = primary_adapter.budget
+
+            claim_prompt = json.dumps(
+                {
+                    "claim_text": payload.claim_text.strip(),
+                    "company_id": payload.company_id,
+                    "as_of": payload.as_of.isoformat() if payload.as_of is not None else None,
+                    "deterministic_verdict": base_result["verdict"],
+                    "reasons": base_result["reasons"],
+                    "evidence_refs": base_result["evidence_refs"],
+                    "limitations": base_result["limitations"],
+                },
+                sort_keys=True,
+            )
+
+            call_records: list[dict[str, Any]] = []
+            synthesis: ClaimLiveSynthesis | None = None
+            final_error: tuple[int, str, str] | None = None
+            used_provider_id = str(getattr(primary_adapter, "provider_id", "gemini"))
+            used_model_id = primary_adapter.model_id
+
+            try:
+                call_res = primary_adapter.generate_structured(
+                    claim_prompt,
+                    ClaimLiveSynthesis,
+                    system_instruction=CLAIM_AI_SYSTEM_INSTRUCTION,
+                    context={"company_id": payload.company_id},
+                )
+                synthesis = call_res.parsed
+                used_provider_id = getattr(call_res, "provider_id", used_provider_id)
+                used_model_id = call_res.model_id
+                call_records.append(
+                    {
+                        "role": "claim_synthesizer",
+                        "stage": "claim_verification",
+                        "attempt": 1,
+                        "provider_id": used_provider_id,
+                        "model_requested": getattr(call_res, "model_requested", primary_adapter.model_id),
+                        "model_returned": call_res.model_id,
+                        "fallback_used": False,
+                        "latency_ms": call_res.latency_ms,
+                        "input_tokens": call_res.input_tokens,
+                        "output_tokens": call_res.output_tokens,
+                        "status": "succeeded",
+                        "error_category": None,
+                    }
+                )
+            except ModelAdapterError as exc:
+                call_records.append(
+                    {
+                        "role": "claim_synthesizer",
+                        "stage": "claim_verification",
+                        "attempt": 1,
+                        "provider_id": str(getattr(primary_adapter, "provider_id", "gemini")),
+                        "model_requested": primary_adapter.model_id,
+                        "model_returned": None,
+                        "fallback_used": False,
+                        "latency_ms": 0.0,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "status": "failed",
+                        "error_category": exc.category,
+                    }
+                )
+                can_fb = (
+                    payload.allow_provider_fallback is True
+                    and fallback_adapter is not None
+                    and exc.category in FALLBACK_ELIGIBLE_CATEGORIES
+                )
+                if not can_fb:
+                    final_error = (503, exc.category, exc.message)
+                else:
+                    # Recheck destination rights before Groq fallback dispatch.
+                    if not source_list or not all(
+                        sid == "fictional_fixture"
+                        and register.is_destination_transfer_permitted(
+                            sid,
+                            settings.groq_destination,
+                            real_ai_transfer_enabled=settings.enable_real_ai_transfer,
+                        )
+                        for sid in source_list
+                    ):
+                        final_error = (
+                            403,
+                            "SOURCE_RIGHTS_DENIED",
+                            f"Fallback destination '{settings.groq_destination}' denied by source rights policy.",
+                        )
+                    else:
+                        try:
+                            fb_res = fallback_adapter.generate_structured(
+                                claim_prompt,
+                                ClaimLiveSynthesis,
+                                system_instruction=CLAIM_AI_SYSTEM_INSTRUCTION,
+                                context={"company_id": payload.company_id},
+                            )
+                            synthesis = fb_res.parsed
+                            used_provider_id = getattr(fb_res, "provider_id", "groq")
+                            used_model_id = fb_res.model_id
+                            call_records.append(
+                                {
+                                    "role": "claim_synthesizer",
+                                    "stage": "claim_verification",
+                                    "attempt": 2,
+                                    "provider_id": used_provider_id,
+                                    "model_requested": getattr(fb_res, "model_requested", fallback_adapter.model_id),
+                                    "model_returned": fb_res.model_id,
+                                    "fallback_used": True,
+                                    "latency_ms": fb_res.latency_ms,
+                                    "input_tokens": fb_res.input_tokens,
+                                    "output_tokens": fb_res.output_tokens,
+                                    "status": "succeeded",
+                                    "error_category": None,
+                                }
+                            )
+                        except ModelAdapterError as fb_exc:
+                            call_records.append(
+                                {
+                                    "role": "claim_synthesizer",
+                                    "stage": "claim_verification",
+                                    "attempt": 2,
+                                    "provider_id": str(getattr(fallback_adapter, "provider_id", "groq")),
+                                    "model_requested": fallback_adapter.model_id,
+                                    "model_returned": None,
+                                    "fallback_used": True,
+                                    "latency_ms": 0.0,
+                                    "input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "status": "failed",
+                                    "error_category": fb_exc.category,
+                                }
+                            )
+                            final_error = (503, fb_exc.category, fb_exc.message)
+
+            if final_error is not None or synthesis is None:
+                err_status, err_code, err_msg = final_error or (503, "live_ai_failed", "Live claim AI synthesis failed.")
+                failed_payload = {
+                    "verification_id": verification_id,
+                    "status": "failed",
+                    "requested_mode": "live",
+                    "actual_mode": None,
+                    "data_mode": data_mode,
+                    "company_id": payload.company_id,
+                    "as_of": payload.as_of.isoformat() if payload.as_of is not None else None,
+                    "verdict": None,
+                    "reasons": [],
+                    "sub_claims": [],
+                    "evidence_refs": [],
+                    "limitations": [err_msg],
+                    "error": {"code": err_code, "message": err_msg},
+                    "provenance": {
+                        "mixed_provider_execution": len({c["provider_id"] for c in call_records}) > 1,
+                        "calls": call_records,
+                    },
+                }
+                repo.save_claim_verification(
+                    verification_id=verification_id,
+                    session_id=session_id,
+                    idempotency_key=trimmed_idem,
+                    request_body_hash=body_hash,
+                    company_id=payload.company_id,
+                    status="failed",
+                    requested_mode="live",
+                    actual_mode=None,
+                    data_mode=data_mode,
+                    verdict=None,
+                    source_ids=source_list,
+                    response_payload=failed_payload,
+                )
+                raise _api_error(err_status, code=err_code, message=err_msg, stage="judge")
+
+            # Preserve deterministic verdict & grounded evidence; augment rationale cleanly.
+            total_in = sum(int(c["input_tokens"]) for c in call_records)
+            total_out = sum(int(c["output_tokens"]) for c in call_records)
+            live_usage = {
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "total_tokens": total_in + total_out,
+                "calls_dispatched": len(call_records),
+            }
+            live_result = {
+                **base_result,
+                "status": "completed",
+                "status_url": f"/api/v1/claims/verify/{verification_id}",
+                "requested_mode": "live",
+                "actual_mode": "live",
+                "reasons": list(dict.fromkeys([*base_result["reasons"], synthesis.summary_rationale])),
+                "limitations": list(
+                    dict.fromkeys(
+                        [
+                            x
+                            for x in base_result["limitations"]
+                            if "zero AI provider" not in x
+                        ]
+                        + synthesis.additional_limitations
+                    )
+                ),
+                "usage": live_usage,
+                "provenance": {
+                    "mixed_provider_execution": len({c["provider_id"] for c in call_records}) > 1
+                    or any(c["fallback_used"] for c in call_records),
+                    "calls": call_records,
+                },
+            }
+            live_now = datetime.now(timezone.utc)
+            claim_manifest = build_claim_replay_manifest_record(
+                verification_id=verification_id,
+                session_id=session_id,
+                data_mode=data_mode,
+                execution_mode="live",
+                source_ids=source_list,
+                claim_text=payload.claim_text,
+                company_id=payload.company_id,
+                as_of=payload.as_of.isoformat() if payload.as_of is not None else None,
+                source_url=payload.source_url,
+                model_id=used_model_id,
+                provider_id=used_provider_id,
+                settings=settings,
+                policy=policy,
+                executed_at=live_now,
+                usage=live_usage,
+                response_payload=live_result,
+                prompt_version=CLAIM_AI_PROMPT_VERSION,
+            )
+            repo.save_claim_verification(
+                verification_id=verification_id,
+                session_id=session_id,
+                idempotency_key=trimmed_idem,
+                request_body_hash=body_hash,
+                company_id=payload.company_id,
+                status="completed",
+                requested_mode="live",
+                actual_mode="live",
+                data_mode=data_mode,
+                verdict=str(live_result["verdict"]),
+                source_ids=source_list,
+                response_payload=live_result,
+                created_at=live_now,
+            )
+            repo.save_replay_manifest(claim_manifest, created_at=live_now)
+            filtered_live = _apply_claim_read_policy(live_result, source_list, register)
+            return JSONResponse(status_code=202, content=filtered_live)
+
+        actual_mode: ExecutionMode = "legacy_mock" if requested_mode == "legacy_mock" else "offline"
+        base_result["requested_mode"] = requested_mode
+        base_result["actual_mode"] = actual_mode
+        base_result["usage"] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "calls_dispatched": 0}
+        saved_now = datetime.now(timezone.utc)
+        claim_manifest = build_claim_replay_manifest_record(
+            verification_id=verification_id,
+            session_id=session_id,
+            data_mode=data_mode,
+            execution_mode=actual_mode,
+            source_ids=source_list,
+            claim_text=payload.claim_text,
+            company_id=payload.company_id,
+            as_of=payload.as_of.isoformat() if payload.as_of is not None else None,
+            source_url=payload.source_url,
+            model_id="deterministic-verifier-v1",
+            provider_id="deterministic",
+            settings=settings,
+            policy=policy,
+            executed_at=saved_now,
+            usage=base_result["usage"],
+            response_payload=base_result,
+            prompt_version=CLAIM_AI_PROMPT_VERSION,
+        )
+        repo.save_claim_verification(
+            verification_id=verification_id,
+            session_id=session_id,
+            idempotency_key=trimmed_idem,
+            request_body_hash=body_hash,
+            company_id=payload.company_id,
+            status="completed",
+            requested_mode=requested_mode,
+            actual_mode=actual_mode,
+            data_mode=data_mode,
+            verdict=str(base_result["verdict"]),
+            source_ids=source_list,
+            response_payload=base_result,
+            created_at=saved_now,
+        )
+        repo.save_replay_manifest(claim_manifest, created_at=saved_now)
+        return _apply_claim_read_policy(base_result, source_list, register)
+
+
+@router.get("/claims/verify/{verification_id}")
+def get_claim_verification(
+    verification_id: Identifier,
+    request: Request,
+    session: dict[str, Any] = Depends(_require_session),
+) -> dict[str, Any]:
+    """Poll a session-scoped claim verification result under current source rights."""
+    state = _get_state(request)
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    state.repo.purge_expired_or_revoked_evidence(register)
+    try:
+        record = state.repo.get_claim_verification(verification_id, session_id=session["session_id"])
+    except (RecordNotFoundError, SessionIsolationError) as exc:
+        raise _api_error(404, code="verification_not_found", message="Claim verification not found.") from exc
+    return _apply_claim_read_policy(record["response"], record["source_ids"], register)

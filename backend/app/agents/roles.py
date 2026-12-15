@@ -63,6 +63,8 @@ class RoleExecutionResult(Generic[T]):
     input_tokens: int
     output_tokens: int
     total_tokens: int
+    provider_id: str = "unknown"
+    model_requested: str | None = None
 
 
 def _allowed_claim_ids(role_input: RoleInput) -> set[str]:
@@ -188,7 +190,7 @@ def validate_judge_thesis(
     return thesis
 
 
-def build_cro_response_json_schema(allowed_forecast_ids: list[str]) -> dict[str, Any]:
+def build_cro_response_json_schema(allowed_forecast_ids: list[str]) -> dict[str, any]:
     """Build JudgeThesis JSON schema constraining selected_forecast_id to authorized IDs or null."""
     schema = JudgeThesis.model_json_schema()
     props = schema.get("properties", {})
@@ -223,6 +225,8 @@ def _to_execution_result(
         input_tokens=call_result.input_tokens,
         output_tokens=call_result.output_tokens,
         total_tokens=call_result.total_tokens,
+        provider_id=getattr(call_result, "provider_id", "unknown"),
+        model_requested=getattr(call_result, "model_requested", call_result.model_id),
     )
 
 

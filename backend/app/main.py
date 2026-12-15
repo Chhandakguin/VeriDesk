@@ -38,6 +38,7 @@ def create_app(
     migrations_dir: Path | None = None,
     frontend_dir: Path | None = None,
     adapter_override: ModelAdapter | None = None,
+    fallback_adapter_override: ModelAdapter | None = None,
     budget_gate: ApplicationBudgetGate | None = None,
     register: SourceRightsRegister | None = None,
 ) -> FastAPI:
@@ -95,10 +96,12 @@ def create_app(
     application.state.lookup_session_by_token_hash = _lookup_session_by_token_hash
     application.state.budget_gate = budget_gate or ApplicationBudgetGate()
     application.state.rate_limiter = SessionRateLimiter(max_per_minute=5)
+    application.state.claim_rate_limiter = SessionRateLimiter(max_per_minute=30)
     application.state.session_ip_limiter = SessionRateLimiter(
         max_per_minute=resolved_settings.session_rate_limit_per_minute
     )
     application.state.adapter_override = adapter_override
+    application.state.fallback_adapter_override = fallback_adapter_override
     application.state.register = resolved_register
     application.state.strict_public_policy = strict_public_policy
     application.state.worker = BoundedRunWorker(

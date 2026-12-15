@@ -33,6 +33,8 @@ EXPECTED_TABLES = {
     "budget_ledger",
     "evaluations",
     "replay_inputs",
+    "claim_verifications",
+    "replay_manifests",
 }
 
 EXPECTED_INDEXES = {
@@ -54,6 +56,8 @@ def test_T_NFR07_01_fresh_migration_creates_tables_and_indexes(tmp_path: Path) -
         "002_replay_inputs.sql",
         "003_run_sources.sql",
         "004_session_auth_kind.sql",
+        "005_claim_verifications.sql",
+        "006_replay_manifests.sql",
     ]
 
     conn = connect(db_path)
@@ -83,6 +87,8 @@ def test_T_NFR07_02_idempotent_migrations_preserve_existing_data(tmp_path: Path)
         "002_replay_inputs.sql",
         "003_run_sources.sql",
         "004_session_auth_kind.sql",
+        "005_claim_verifications.sql",
+        "006_replay_manifests.sql",
     ]
 
     now = datetime.now(timezone.utc)

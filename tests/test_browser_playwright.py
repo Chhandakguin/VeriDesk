@@ -169,7 +169,6 @@ def _attach_page_monitors(
     console_errs: list[str] = []
     page_errs: list[str] = []
     failed_assets: list[str] = []
-    expected_unauth_probes = {"count": 0}
 
     def handle_route(route) -> None:
         url = route.request.url
@@ -181,15 +180,7 @@ def _attach_page_monitors(
 
     page.route("**/*", handle_route)
 
-    def on_request(req) -> None:
-        if req.url.startswith(base_url) and req.url.endswith("/api/v1/companies"):
-            expected_unauth_probes["count"] += 1
-
     def on_response(resp) -> None:
-        if resp.url.startswith(base_url) and resp.url.endswith("/api/v1/companies"):
-            if resp.status != 401 and expected_unauth_probes["count"] > 0:
-                expected_unauth_probes["count"] -= 1
-            return
         if resp.url.startswith(base_url) and "/api/v1/" not in resp.url and resp.status >= 400:
             entry = f"[{context_label}] {resp.status} {resp.url}"
             failed_assets.append(entry)
@@ -197,12 +188,6 @@ def _attach_page_monitors(
 
     def on_console(msg) -> None:
         if msg.type == "error":
-            if (
-                "401 (Unauthorized)" in msg.text
-                and expected_unauth_probes["count"] > 0
-            ):
-                expected_unauth_probes["count"] -= 1
-                return
             entry = f"[{context_label}] {msg.text}"
             console_errs.append(entry)
             report["console_errors"].append(entry)
@@ -212,7 +197,6 @@ def _attach_page_monitors(
         page_errs.append(entry)
         report["page_errors"].append(entry)
 
-    page.on("request", on_request)
     page.on("response", on_response)
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)
@@ -223,6 +207,96 @@ def _assert_clean_page(console_errs: list[str], page_errs: list[str], failed_ass
     assert not page_errs, f"Uncaught pageerror(s): {page_errs}"
     assert not console_errs, f"Console error(s): {console_errs}"
     assert not failed_assets, f"Failed local asset(s): {failed_assets}"
+
+
+def test_fresh_startup_and_stale_cookie_recovery(
+    playwright_browser, live_server: str, browser_report: dict[str, Any]
+) -> None:
+    context = playwright_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    console_errs, page_errs, failed_assets = _attach_page_monitors(
+        page, live_server, browser_report, "session_startup"
+    )
+    company_requests: list[int] = []
+    page.on("response", lambda response: company_requests.append(response.status)
+            if response.url.endswith("/api/v1/companies") else None)
+    try:
+        for path, guest_selector in (
+            ("/", "#home-guest-btn"),
+            ("/research.html", "#inline-guest-btn"),
+            ("/market-lab.html", "#lab-guest-btn"),
+        ):
+            page.goto(f"{live_server}{path}", wait_until="networkidle")
+            page.locator(guest_selector).wait_for(state="visible")
+            assert not company_requests, f"Premature company requests on {path}: {company_requests}"
+
+        page.goto(f"{live_server}/", wait_until="networkidle")
+        page.locator("#home-guest-btn").click()
+        page.locator("#home-session-pill").wait_for(state="visible")
+        page.goto(f"{live_server}/research.html", wait_until="networkidle")
+        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+        assert 401 not in company_requests
+
+        context.add_cookies([{
+            "name": "pw_session", "value": "stale-cookie-for-browser-test",
+            "url": live_server, "httpOnly": True, "sameSite": "Strict",
+        }])
+        before = len(company_requests)
+        page.reload(wait_until="networkidle")
+        page.locator("#inline-guest-btn").wait_for(state="visible")
+        assert len(company_requests) == before
+        assert not any(cookie["name"] == "pw_session" for cookie in context.cookies())
+
+        page.locator("#inline-guest-btn").click()
+        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+        assert 401 not in company_requests
+        _assert_clean_page(console_errs, page_errs, failed_assets)
+    finally:
+        context.close()
+
+
+def test_expired_active_session_and_invalid_run_links(playwright_browser, live_server: str) -> None:
+    """Negative paths keep their actual HTTP errors visible and recover the UI."""
+    context = playwright_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    local_report = {"console_errors": [], "page_errors": [], "failed_local_assets": []}
+    console_errors, page_errors, failed_assets = _attach_page_monitors(
+        page, live_server, local_report, "negative_session_and_links"
+    )
+    api_errors: list[tuple[int, str]] = []
+    page.on("response", lambda response: api_errors.append((response.status, response.url))
+            if "/api/v1/" in response.url and response.status >= 400 else None)
+    try:
+        page.goto(f"{live_server}/research.html", wait_until="networkidle")
+        page.locator("#inline-guest-btn").click()
+        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+
+        context.add_cookies([{
+            "name": "pw_session", "value": "expired-while-page-is-open",
+            "url": live_server, "httpOnly": True, "sameSite": "Strict",
+        }])
+        page.locator("#primary-run-btn").click()
+        page.locator("#inline-guest-btn").wait_for(state="visible")
+        assert page.locator("#global-banner-title").inner_text() == "Session expired"
+        assert api_errors == [(401, f"{live_server}/api/v1/runs")]
+        assert len(console_errors) == 1 and "401" in console_errors[0]
+
+        page.locator("#inline-guest-btn").click()
+        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+        page.goto(f"{live_server}/research.html?run_id=run_missing123", wait_until="networkidle")
+        assert page.locator("#global-banner-title").inner_text() == "Previous research report not found"
+        assert "run_id=" not in page.url
+        page.goto(f"{live_server}/market-lab.html?parent_id=run_missing123", wait_until="networkidle")
+        assert page.locator("#global-banner-title").inner_text() == "Baseline report not found"
+        assert "parent_id=" not in page.url
+        assert [status for status, _ in api_errors] == [401, 404, 404]
+        assert len(console_errors) == 3 and all(
+            str(status) in message for status, message in zip([401, 404, 404], console_errors)
+        )
+        assert not page_errors
+        assert not failed_assets
+    finally:
+        context.close()
 
 
 def test_user_journeys_and_i18n(

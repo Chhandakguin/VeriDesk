@@ -78,6 +78,9 @@ async function requestJson(path, options = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && path !== '/sessions') {
+      window.dispatchEvent(new Event('veridesk:session-lost'));
+    }
     throw new ApiError(response.status, data || {});
   }
 
@@ -106,6 +109,10 @@ export function createSession({ passcode = null, guest = false, mode = 'fixture'
     body,
     signal,
   });
+}
+
+export function getCurrentSession(signal) {
+  return requestJson('/sessions/current', { signal });
 }
 
 export function getCompanies(signal) {

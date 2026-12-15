@@ -724,6 +724,25 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
     )
 
 
+@router.get("/sessions/current")
+def get_current_session(request: Request, response: Response) -> dict[str, Any]:
+    """Report cookie-backed session state without treating a fresh browser as an API error."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        session = _require_session(request)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        if request.cookies.get(SESSION_COOKIE_NAME):
+            response.delete_cookie(SESSION_COOKIE_NAME, path="/", samesite="strict")
+        return {"authenticated": False, "auth_kind": None, "mode": None}
+    return {
+        "authenticated": True,
+        "auth_kind": session.get("auth_kind"),
+        "mode": session.get("mode"),
+    }
+
+
 @router.get("/companies")
 def list_companies(request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
     """Return session-permitted company universe, sector, coverage, and freshness."""

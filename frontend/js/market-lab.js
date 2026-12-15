@@ -12,6 +12,7 @@ import {
   createIdempotencyKey,
   createSession,
   getCompanies,
+  getCurrentSession,
   getReadiness,
   getRun,
   isAbortError,
@@ -133,17 +134,22 @@ async function bootstrap() {
     }
   }
 
-  const companiesOpId = ++opIds.companies;
-  const companiesSignal = nextSignal('companies');
   try {
-    const res = await getCompanies(companiesSignal);
-    if (epoch !== sessionEpoch || companiesOpId !== opIds.companies) return;
-    state.sessionAuthenticated = true;
-    state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
+    const session = await getCurrentSession(nextSignal('session'));
+    if (epoch !== sessionEpoch) return;
+    state.sessionAuthenticated = session?.authenticated === true;
+    state.sessionAuthKind = state.sessionAuthenticated ? session.auth_kind : null;
+    if (state.sessionAuthenticated) {
+      state.sessionMode = session.mode;
+      const res = await getCompanies(nextSignal('companies'));
+      if (epoch !== sessionEpoch) return;
+      state.companies = Array.isArray(res) ? res : res?.companies || res?.items || [];
+    }
   } catch (err) {
-    if (epoch !== sessionEpoch || companiesOpId !== opIds.companies || isAbortError(err)) return;
+    if (epoch !== sessionEpoch || isAbortError(err)) return;
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       state.sessionAuthenticated = false;
+      state.sessionAuthKind = null;
       state.companies = [];
     }
   }
@@ -178,7 +184,18 @@ async function loadParentAndChild(parentId, childId, expectedEpoch = sessionEpoc
       return;
     }
     state.shockParentRun = null;
-    if (err instanceof ApiError && err.status !== 404) {
+    if (err instanceof ApiError && err.status === 404) {
+      state.shockParentRunId = null;
+      state.shockChildRunId = null;
+      setQueryParams({ parent_id: null, child_id: null });
+      state.banner = {
+        level: 'warn',
+        title: 'Baseline report not found',
+        message: 'This report is unavailable in the current session. Open a new research report to continue.',
+        meta: '',
+        retryable: false,
+      };
+    } else {
       state.banner = {
         level: 'danger',
         title: 'Baseline report could not be loaded',
@@ -230,6 +247,13 @@ async function loadParentAndChild(parentId, childId, expectedEpoch = sessionEpoc
       }
       state.shockChildRun = null;
       state.shockComparisonState = 'unavailable';
+      if (err instanceof ApiError && err.status === 404) {
+        state.shockChildRunId = null;
+        state.shockComparisonReason = 'The replay report is unavailable in this session.';
+        setQueryParams({ child_id: null });
+      } else {
+        state.shockComparisonReason = err?.message || 'The replay report could not be loaded.';
+      }
     }
   }
 }
@@ -435,6 +459,15 @@ function pollShockChildRun(childRunId, attempt, expectedEpoch = sessionEpoch) {
 }
 
 function bindEvents() {
+  window.addEventListener('veridesk:session-lost', () => {
+    if (!state.sessionAuthenticated) return;
+    resetSessionState();
+    state.sessionAuthenticated = false;
+    state.sessionAuthKind = null;
+    state.sessionMode = state.readiness?.data_mode || 'fixture';
+    state.banner = { level: 'warn', title: 'Session expired', message: 'Start a new guest session or enter an access code to continue.', meta: '', retryable: false };
+    syncUi();
+  });
   authDialog = initAuthDialog({
     onAuthenticated: async (mode, authKind = 'passcode') => {
       resetSessionState();

@@ -143,9 +143,17 @@ function createDomHarness() {
     },
   };
 
+  const windowListeners = new Map();
   globalThis.window = {
     location: { href: 'http://localhost/research.html', search: '', pathname: '/research.html', hash: '' },
     history: { replaceState: (_s, _t, url) => { globalThis.window.location.href = `http://localhost${url}`; } },
+    addEventListener: (type, fn) => {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    dispatchEvent: (event) => {
+      for (const fn of windowListeners.get(event.type) || []) fn(event);
+    },
   };
 
   return { elements, register, FakeElement };
@@ -502,6 +510,9 @@ test('F4: sessionEpoch async race isolates stale responses in both resolution or
 
   globalThis.fetch = (url, init = {}) => {
     const path = String(url);
+    if (path.endsWith('/sessions/current')) {
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ authenticated: true, auth_kind: 'guest', mode: 'fixture' }) });
+    }
     if (path.endsWith('/readiness')) {
       return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ data_mode: 'fixture' }) });
     }

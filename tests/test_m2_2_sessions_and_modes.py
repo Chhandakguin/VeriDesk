@@ -48,6 +48,38 @@ def _make_app(tmp_path: Path, *, register=None, **settings_overrides: object):
     )
 
 
+def test_current_session_reports_server_state_and_clears_stale_cookie(tmp_path: Path) -> None:
+    db_path = tmp_path / "m22.db"
+    with TestClient(_make_app(tmp_path), base_url="http://localhost:8000") as client:
+        fresh = client.get("/api/v1/sessions/current")
+        assert fresh.status_code == 200
+        assert fresh.json() == {"authenticated": False, "auth_kind": None, "mode": None}
+        assert fresh.headers["cache-control"] == "no-store"
+        assert client.get("/api/v1/companies").status_code == 401
+
+        created = client.post("/api/v1/sessions", json={"guest": True, "mode": "fixture"})
+        assert created.status_code == 201
+        active = client.get("/api/v1/sessions/current")
+        assert active.status_code == 200
+        assert active.json() == {"authenticated": True, "auth_kind": "guest", "mode": "fixture"}
+        assert client.get("/api/v1/companies").status_code == 200
+
+        with connect(db_path) as conn:
+            conn.execute(
+                "UPDATE sessions SET expires_at = ? WHERE session_id = ?",
+                ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), created.json()["session_id"]),
+            )
+            conn.commit()
+        expired = client.get("/api/v1/sessions/current")
+        assert expired.status_code == 200
+        assert expired.json()["authenticated"] is False
+        assert "pw_session=" in expired.headers.get("set-cookie", "")
+        assert client.get("/api/v1/companies").status_code == 401
+
+        assert client.post("/api/v1/sessions", json={"guest": True, "mode": "fixture"}).status_code == 201
+        assert client.get("/api/v1/sessions/current").json()["authenticated"] is True
+
+
 def test_guest_and_legacy_sessions_and_auth_conflicts(tmp_path: Path) -> None:
     with TestClient(_make_app(tmp_path), base_url="http://localhost:8000") as client:
         rd = client.get("/api/v1/readiness").json()

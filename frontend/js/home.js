@@ -10,7 +10,7 @@ import {
   createIdempotencyKey,
   createSession,
   getClaimVerification,
-  getCompanies,
+  getCurrentSession,
   getReadiness,
   isAbortError,
   verifyClaim,
@@ -205,17 +205,25 @@ async function bootstrapHome() {
   }
 
   try {
-    const companies = await getCompanies();
-    state.sessionAuthenticated = true;
-    state.sessionMode = companies?.data_mode || 'fixture';
+    const session = await getCurrentSession();
+    state.sessionAuthenticated = session?.authenticated === true;
+    state.sessionAuthKind = state.sessionAuthenticated ? session.auth_kind : null;
+    state.sessionMode = state.sessionAuthenticated ? session.mode : 'fixture';
   } catch {
     state.sessionAuthenticated = false;
+    state.sessionAuthKind = null;
   }
 
   renderHome();
 }
 
 function bindHomeEvents() {
+  window.addEventListener('veridesk:session-lost', () => {
+    state.sessionAuthenticated = false;
+    state.sessionAuthKind = null;
+    state.sessionMode = 'fixture';
+    updateGuestBanner();
+  });
   syncModeOptions();
 
   document.getElementById('claim-mode-select')?.addEventListener('change', syncModeOptions);

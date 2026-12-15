@@ -15,6 +15,7 @@ import {
   getCalibration,
   getClaimVerification,
   getCompanies,
+  getCurrentSession,
   getEvidenceDetail,
   getFilings,
   getReadiness,
@@ -183,7 +184,7 @@ function setActiveTab(tabName) {
   document.querySelectorAll('.workspace-panel[data-panel]').forEach((panel) => {
     panel.hidden = panel.dataset.panel !== tabName;
   });
-  if (tabName === 'filings' && state.filingsState === 'empty') {
+  if (tabName === 'filings' && state.sessionAuthenticated && state.filingsState === 'empty') {
     loadFilingsExplorer();
   }
   if (tabName === 'portfolio' && state.calibrationState === 'empty' && state.sessionAuthenticated) {
@@ -238,7 +239,19 @@ async function bootstrap() {
     }
   }
 
-  await loadCompanies(true, epoch);
+  try {
+    const session = await getCurrentSession(nextSignal('session'));
+    if (epoch !== sessionEpoch) return;
+    state.sessionAuthenticated = session?.authenticated === true;
+    state.sessionAuthKind = state.sessionAuthenticated ? session.auth_kind : null;
+    if (state.sessionAuthenticated) {
+      state.sessionMode = session.mode;
+      await loadCompanies(false, epoch);
+    }
+  } catch (err) {
+    if (epoch !== sessionEpoch || isAbortError(err)) return;
+    setBannerFromError(err, 'Checking session');
+  }
   if (epoch !== sessionEpoch) return;
 
   const queryTab = getQueryParam('tab');
@@ -278,6 +291,7 @@ async function loadCompanies(silentAuthFail = false, expectedEpoch = sessionEpoc
     if (expectedEpoch !== sessionEpoch || opId !== opIds.companies || isAbortError(err)) return;
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       state.sessionAuthenticated = false;
+      state.sessionAuthKind = null;
       state.companies = [];
     } else if (!silentAuthFail) {
       setBannerFromError(err, 'Loading companies');
@@ -808,6 +822,15 @@ async function handleClaimSubmit(event) {
 }
 
 function bindEvents() {
+  window.addEventListener('veridesk:session-lost', () => {
+    if (!state.sessionAuthenticated) return;
+    resetSessionState();
+    state.sessionAuthenticated = false;
+    state.sessionAuthKind = null;
+    state.sessionMode = state.readiness?.data_mode || 'fixture';
+    state.banner = { level: 'warn', title: 'Session expired', message: 'Start a new guest session or enter an access code to continue.', meta: '', retryable: false };
+    syncUi();
+  });
   authDialog = initAuthDialog({
     onAuthenticated: async (mode, authKind = 'passcode') => {
       resetSessionState();
@@ -817,6 +840,7 @@ function bindEvents() {
       state.sessionMode = mode;
       await loadCompanies(false, epoch);
       if (epoch !== sessionEpoch) return;
+      if (state.activeTab === 'filings') loadFilingsExplorer(epoch);
       const queryRunId = getQueryParam('run_id');
       if (queryRunId) {
         await restoreRunFromUrl(queryRunId, epoch);
@@ -841,6 +865,7 @@ function bindEvents() {
       state.sessionMode = sess?.mode || 'fixture';
       await loadCompanies(false, epoch);
       if (epoch !== sessionEpoch) return;
+      if (state.activeTab === 'filings') loadFilingsExplorer(epoch);
       loadCalibrationData(epoch);
       syncUi();
     } catch (err) {

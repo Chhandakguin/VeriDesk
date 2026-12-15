@@ -197,6 +197,7 @@ class ResearchRepository:
         auth_token_hash: str,
         mode: str,
         expires_at: datetime,
+        auth_kind: Literal["guest", "passcode"] = "passcode",
         created_at: datetime | None = None,
     ) -> dict[str, str]:
         """Create a new isolated research session."""
@@ -212,10 +213,10 @@ class ResearchRepository:
             with transaction(conn):
                 conn.execute(
                     """
-                    INSERT INTO sessions (session_id, created_at, expires_at, auth_token_hash, mode)
-                    VALUES (?, ?, ?, ?, ?);
+                    INSERT INTO sessions (session_id, created_at, expires_at, auth_token_hash, mode, auth_kind)
+                    VALUES (?, ?, ?, ?, ?, ?);
                     """,
-                    (session_id, created_iso, expires_iso, auth_token_hash, mode),
+                    (session_id, created_iso, expires_iso, auth_token_hash, mode, auth_kind),
                 )
         finally:
             conn.close()
@@ -225,6 +226,7 @@ class ResearchRepository:
             "created_at": created_iso,
             "expires_at": expires_iso,
             "mode": mode,
+            "auth_kind": auth_kind,
         }
 
     def get_session(self, session_id: str) -> dict[str, str] | None:
@@ -232,10 +234,83 @@ class ResearchRepository:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT session_id, created_at, expires_at, mode FROM sessions WHERE session_id = ?;",
+                "SELECT session_id, created_at, expires_at, mode, auth_kind FROM sessions WHERE session_id = ?;",
                 (session_id,),
             ).fetchone()
             return dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def get_session_by_token_hash(self, auth_token_hash: str) -> dict[str, str] | None:
+        """Fetch session metadata by HMAC token hash without exposing auth_token_hash."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT session_id, created_at, expires_at, mode, auth_kind FROM sessions WHERE auth_token_hash = ?;",
+                (auth_token_hash,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            conn.close()
+
+    def count_active_sessions(self, *, now: datetime | None = None) -> int:
+        """Count non-expired sessions in SQLite."""
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT expires_at FROM sessions;").fetchall()
+            count = 0
+            for row in rows:
+                try:
+                    exp = datetime.fromisoformat(str(row["expires_at"])).astimezone(timezone.utc)
+                    if exp > ref_now:
+                        count += 1
+                except ValueError:
+                    continue
+            return count
+        finally:
+            conn.close()
+
+    def purge_expired_sessions(self, *, now: datetime | None = None) -> int:
+        """Delete expired sessions and any dependent run trees safely inside one transaction."""
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        conn = self._connect()
+        try:
+            with transaction(conn):
+                rows = conn.execute("SELECT session_id, expires_at FROM sessions;").fetchall()
+                expired_session_ids: list[str] = []
+                for row in rows:
+                    try:
+                        exp = datetime.fromisoformat(str(row["expires_at"])).astimezone(timezone.utc)
+                        if exp <= ref_now:
+                            expired_session_ids.append(str(row["session_id"]))
+                    except ValueError:
+                        expired_session_ids.append(str(row["session_id"]))
+                if not expired_session_ids:
+                    return 0
+
+                s_tuple = tuple(sorted(expired_session_ids))
+                s_ph = ",".join("?" for _ in s_tuple)
+                run_ids = {
+                    str(r["run_id"])
+                    for r in conn.execute(
+                        f"SELECT run_id FROM runs WHERE session_id IN ({s_ph});",
+                        s_tuple,
+                    ).fetchall()
+                }
+                _, candidate_claims = self._delete_run_trees(conn, run_ids)
+                conn.execute(f"DELETE FROM shocks WHERE session_id IN ({s_ph});", s_tuple)
+                cur = conn.execute(f"DELETE FROM sessions WHERE session_id IN ({s_ph});", s_tuple)
+                if candidate_claims:
+                    c_tuple = tuple(sorted(candidate_claims))
+                    c_ph = ",".join("?" for _ in c_tuple)
+                    conn.execute(
+                        f"DELETE FROM claims WHERE claim_id IN ({c_ph}) "
+                        f"AND claim_id NOT IN (SELECT claim_id FROM run_claims) "
+                        f"AND claim_id NOT IN (SELECT claim_id FROM claim_evidence);",
+                        c_tuple,
+                    )
+                return int(cur.rowcount)
         finally:
             conn.close()
 
@@ -1355,28 +1430,7 @@ class ResearchRepository:
                         affected_run_ids.add(str(row["originating_run_id"]))
 
                 # Expand to descendant child runs so no orphan child references remain.
-                frontier = set(affected_run_ids)
-                while frontier:
-                    r_ph = ",".join("?" for _ in frontier)
-                    children = {
-                        str(row["run_id"])
-                        for row in conn.execute(
-                            f"SELECT run_id FROM runs WHERE parent_id IN ({r_ph});",
-                            tuple(sorted(frontier)),
-                        ).fetchall()
-                    }
-                    new_children = children - affected_run_ids
-                    affected_run_ids.update(new_children)
-                    frontier = new_children
-
-                candidate_claim_ids: set[str] = set()
-                if affected_run_ids:
-                    r_ph = ",".join("?" for _ in affected_run_ids)
-                    for row in conn.execute(
-                        f"SELECT DISTINCT claim_id FROM run_claims WHERE run_id IN ({r_ph});",
-                        tuple(sorted(affected_run_ids)),
-                    ).fetchall():
-                        candidate_claim_ids.add(str(row["claim_id"]))
+                deleted_runs, candidate_claim_ids = self._delete_run_trees(conn, affected_run_ids)
 
                 if ev_ids_to_delete:
                     ev_ph = ",".join("?" for _ in ev_ids_to_delete)
@@ -1385,37 +1439,6 @@ class ResearchRepository:
                         tuple(ev_ids_to_delete),
                     ).fetchall():
                         candidate_claim_ids.add(str(row["claim_id"]))
-
-                deleted_runs = 0
-                if affected_run_ids:
-                    r_tuple = tuple(sorted(affected_run_ids))
-                    r_ph = ",".join("?" for _ in r_tuple)
-                    conn.execute(
-                        f"DELETE FROM shocks WHERE parent_run_id IN ({r_ph}) OR child_run_id IN ({r_ph});",
-                        r_tuple + r_tuple,
-                    )
-                    conn.execute(f"DELETE FROM replay_inputs WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(
-                        f"DELETE FROM resolutions WHERE forecast_id IN "
-                        f"(SELECT forecast_id FROM forecasts WHERE run_id IN ({r_ph}));",
-                        r_tuple,
-                    )
-                    conn.execute(
-                        f"DELETE FROM positions WHERE portfolio_id IN "
-                        f"(SELECT portfolio_id FROM portfolios WHERE run_id IN ({r_ph}));",
-                        r_tuple,
-                    )
-                    conn.execute(f"DELETE FROM paper_trades WHERE originating_run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM portfolios WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM forecasts WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM theses WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM arguments WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM run_claims WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM run_sources WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM stage_events WHERE run_id IN ({r_ph});", r_tuple)
-                    conn.execute(f"DELETE FROM budget_ledger WHERE run_id IN ({r_ph});", r_tuple)
-                    cur_runs = conn.execute(f"DELETE FROM runs WHERE run_id IN ({r_ph});", r_tuple)
-                    deleted_runs = int(cur_runs.rowcount)
 
                 deleted_evidence = 0
                 deleted_links = 0
@@ -1465,3 +1488,60 @@ class ResearchRepository:
             }
         finally:
             conn.close()
+
+    @staticmethod
+    def _delete_run_trees(conn: sqlite3.Connection, seed_run_ids: set[str]) -> tuple[int, set[str]]:
+        """Delete runs, transitive child runs, and dependent run tables safely."""
+        all_run_ids = set(seed_run_ids)
+        frontier = set(seed_run_ids)
+        while frontier:
+            r_ph = ",".join("?" for _ in frontier)
+            children = {
+                str(row["run_id"])
+                for row in conn.execute(
+                    f"SELECT run_id FROM runs WHERE parent_id IN ({r_ph});",
+                    tuple(sorted(frontier)),
+                ).fetchall()
+            }
+            new_children = children - all_run_ids
+            all_run_ids.update(new_children)
+            frontier = new_children
+
+        candidate_claim_ids: set[str] = set()
+        if not all_run_ids:
+            return 0, candidate_claim_ids
+
+        r_tuple = tuple(sorted(all_run_ids))
+        r_ph = ",".join("?" for _ in r_tuple)
+        for row in conn.execute(
+            f"SELECT DISTINCT claim_id FROM run_claims WHERE run_id IN ({r_ph});",
+            r_tuple,
+        ).fetchall():
+            candidate_claim_ids.add(str(row["claim_id"]))
+
+        conn.execute(
+            f"DELETE FROM shocks WHERE parent_run_id IN ({r_ph}) OR child_run_id IN ({r_ph});",
+            r_tuple + r_tuple,
+        )
+        conn.execute(f"DELETE FROM replay_inputs WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(
+            f"DELETE FROM resolutions WHERE forecast_id IN "
+            f"(SELECT forecast_id FROM forecasts WHERE run_id IN ({r_ph}));",
+            r_tuple,
+        )
+        conn.execute(
+            f"DELETE FROM positions WHERE portfolio_id IN "
+            f"(SELECT portfolio_id FROM portfolios WHERE run_id IN ({r_ph}));",
+            r_tuple,
+        )
+        conn.execute(f"DELETE FROM paper_trades WHERE originating_run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM portfolios WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM forecasts WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM theses WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM arguments WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM run_claims WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM run_sources WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM stage_events WHERE run_id IN ({r_ph});", r_tuple)
+        conn.execute(f"DELETE FROM budget_ledger WHERE run_id IN ({r_ph});", r_tuple)
+        cur_runs = conn.execute(f"DELETE FROM runs WHERE run_id IN ({r_ph});", r_tuple)
+        return int(cur_runs.rowcount), candidate_claim_ids

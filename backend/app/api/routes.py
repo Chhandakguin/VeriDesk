@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import threading
@@ -16,7 +17,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from backend.app.config import Settings
 from backend.app.education.brief import render_investor_brief
@@ -51,31 +52,101 @@ from backend.app.sources.sec_edgar import ingest_edgar_snapshot, SecEdgarError
 
 SESSION_COOKIE_NAME = "pw_session"
 DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
+ExecutionMode = Literal["live", "replay", "offline", "legacy_mock"]
+AuthKind = Literal["guest", "passcode"]
 
 
 class CreateSessionRequest(StrictModel):
-    """POST /api/v1/sessions request contract."""
+    """POST /api/v1/sessions request contract (passcode-free guest or legacy passcode)."""
 
-    passcode: NonEmptyStr = Field(max_length=128)
+    passcode: str | None = Field(default=None, max_length=128)
+    guest: bool | None = None
     mode: DataMode = "fixture"
+
+    @model_validator(mode="after")
+    def _validate_auth_choice(self) -> "CreateSessionRequest":
+        if self.passcode is not None and not self.passcode.strip():
+            raise ValueError("INVALID_SESSION_AUTH: Passcode must not be empty.")
+        if self.guest is True and self.passcode is not None:
+            raise ValueError(
+                "INVALID_SESSION_AUTH: Conflicting authentication parameters: provide either 'guest=true' or 'passcode', not both."
+            )
+        if self.guest is not True and self.passcode is None:
+            raise ValueError(
+                "INVALID_SESSION_AUTH: Missing authentication parameters: provide either 'guest=true' or 'passcode'."
+            )
+        return self
 
 
 class CreateSessionResponse(StrictModel):
     """POST /api/v1/sessions response contract."""
 
     session_id: Identifier
+    auth_kind: AuthKind
     mode: DataMode
     expires_at: str
 
 
 class CreateRunRequest(StrictModel):
-    """POST /api/v1/runs request contract (P0: exactly one company_id)."""
+    """POST /api/v1/runs request contract (V1 preserved + V2 execution modes)."""
 
     company_ids: list[Identifier] = Field(min_length=1, max_length=1)
     as_of: datetime | None = None
     data_mode: DataMode = "fixture"
     model_mode: ModelMode | None = None
     deterministic_only: bool = False
+    requested_execution_mode: ExecutionMode | None = None
+    allow_provider_fallback: bool | None = None
+    replay_run_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def _validate_execution_mode_conflicts(self) -> "CreateRunRequest":
+        req_mode = self.requested_execution_mode
+        if self.deterministic_only and (
+            self.model_mode == "live" or req_mode in ("live", "replay", "legacy_mock")
+        ):
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: deterministic_only=true conflicts with model_mode='live' or requested_execution_mode."
+            )
+        if req_mode == "live" and (
+            self.model_mode == "mock" or self.deterministic_only or self.replay_run_id is not None
+        ):
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: requested_execution_mode='live' conflicts with mock, deterministic_only, or replay_run_id."
+            )
+        if req_mode == "offline" and (
+            self.model_mode == "live" or self.allow_provider_fallback is True or self.replay_run_id is not None
+        ):
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: requested_execution_mode='offline' conflicts with live, fallback, or replay_run_id."
+            )
+        if req_mode == "legacy_mock" and (
+            self.model_mode == "live"
+            or self.deterministic_only
+            or self.allow_provider_fallback is True
+            or self.replay_run_id is not None
+        ):
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: requested_execution_mode='legacy_mock' conflicts with live, deterministic_only, fallback, or replay_run_id."
+            )
+        if req_mode == "replay" and self.replay_run_id is None:
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: requested_execution_mode='replay' requires replay_run_id."
+            )
+        if req_mode != "replay" and self.replay_run_id is not None:
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: replay_run_id is only allowed when requested_execution_mode='replay'."
+            )
+        explicit_derived = req_mode or (
+            "offline"
+            if self.deterministic_only
+            else ("legacy_mock" if self.model_mode == "mock" else ("live" if self.model_mode == "live" else None))
+        )
+        if self.allow_provider_fallback is True and explicit_derived is not None and explicit_derived != "live":
+            raise ValueError(
+                "CONFLICTING_EXECUTION_MODE: allow_provider_fallback=true is only valid with live execution mode."
+            )
+        return self
 
 
 class CreateRunResponse(StrictModel):
@@ -168,6 +239,85 @@ def _parse_origin(raw_origin: str) -> tuple[str, str, int] | None:
     return (scheme, hostname, resolved_port)
 
 
+def _normalize_ip(raw_ip: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP literal strictly, unwrapping IPv4-mapped IPv6 addresses."""
+    candidate = raw_ip.strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    try:
+        parsed = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        return parsed.ipv4_mapped
+    return parsed
+
+
+def _trusted_proxy_networks(settings: Settings | None) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse configured trusted proxy IPs/CIDRs; reject wildcards fail-closed."""
+    if settings is None:
+        return []
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in getattr(settings, "trusted_proxies", ()):
+        if not isinstance(raw, str):
+            continue
+        item = raw.strip()
+        if not item or item == "*":
+            continue
+        try:
+            net = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            continue
+        networks.append(net)
+    return networks
+
+
+def _is_trusted_proxy_peer(peer_host: str | None, settings: Settings | None) -> bool:
+    """Return True iff the direct socket peer matches a configured trusted proxy CIDR."""
+    if not peer_host:
+        return False
+    addr = _normalize_ip(peer_host)
+    if addr is None:
+        return False
+    return any(addr in net for net in _trusted_proxy_networks(settings))
+
+
+def _resolve_client_ip(request: Request, settings: Settings | None) -> str:
+    """Resolve client IP from X-Forwarded-For only when peer is a trusted proxy."""
+    peer_host = request.client.host if request.client else ""
+    peer_addr = _normalize_ip(peer_host)
+    peer_key = str(peer_addr) if peer_addr is not None else (peer_host or "unknown")
+    if not _is_trusted_proxy_peer(peer_host, settings):
+        return peer_key
+
+    xff = request.headers.get("x-forwarded-for")
+    if not xff:
+        return peer_key
+    networks = _trusted_proxy_networks(settings)
+    parts = [p.strip() for p in xff.split(",") if p.strip()]
+    for hop in reversed(parts):
+        hop_addr = _normalize_ip(hop)
+        if hop_addr is None:
+            return peer_key
+        if any(hop_addr in net for net in networks):
+            continue
+        return str(hop_addr)
+    return peer_key
+
+
+def _effective_request_scheme(request: Request, settings: Settings | None) -> str:
+    """Resolve effective request scheme, trusting X-Forwarded-Proto only from trusted proxies."""
+    scheme = (request.url.scheme or "").lower()
+    peer_host = request.client.host if request.client else ""
+    if _is_trusted_proxy_peer(peer_host, settings):
+        xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if xf_proto in ("http", "https"):
+            return xf_proto
+    return scheme
+
+
 def _check_same_origin(request: Request) -> None:
     """Strict CSRF origin check on mutating requests when Origin header is present."""
     raw_origin = request.headers.get("origin")
@@ -188,11 +338,16 @@ def _check_same_origin(request: Request) -> None:
             if trusted_parts is not None and origin_parts == trusted_parts:
                 return
 
-    req_scheme = (request.url.scheme or "").lower()
+    req_scheme = _effective_request_scheme(request, settings)
     if req_scheme not in ("http", "https"):
         raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
 
-    host_header = request.headers.get("host", "").strip()
+    peer_host = request.client.host if request.client else ""
+    host_header = ""
+    if _is_trusted_proxy_peer(peer_host, settings):
+        host_header = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if not host_header:
+        host_header = request.headers.get("host", "").strip()
     if not host_header:
         raise _api_error(403, code="csrf_origin_mismatch", message="Cross-origin mutation rejected.")
     try:
@@ -210,10 +365,12 @@ def _check_same_origin(request: Request) -> None:
 
 
 def _is_secure_cookie(request: Request, settings: Settings) -> bool:
-    """Determine Secure cookie flag from explicit config or HTTPS/non-local scheme."""
+    """Determine Secure cookie flag from explicit config, production mode, or HTTPS/non-local scheme."""
     if settings.secure_cookies is not None:
         return settings.secure_cookies
-    if (request.url.scheme or "").lower() == "https":
+    if settings.environment == "production":
+        return True
+    if _effective_request_scheme(request, settings) == "https":
         return True
     host = (request.url.hostname or "").lower()
     return host not in {"localhost", "127.0.0.1", "::1", "testserver"}
@@ -347,6 +504,8 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         "capabilities": capabilities,
         "supported_real_companies": sorted(SUPPORTED_REAL_COMPANIES),
         "model_mode": settings.model_mode,
+        "requested_execution_mode": "live" if settings.model_mode == "live" else "legacy_mock",
+        "guest_sessions_enabled": bool(settings.allow_guest_sessions),
         "configured_model": settings.gemini_model or None,
         "queue_pending": state.worker.pending_count(),
         "active_run_id": state.worker.active_run_id(),
@@ -364,42 +523,99 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
 
 @router.post("/sessions", status_code=status.HTTP_201_CREATED, response_model=CreateSessionResponse)
 def create_session(payload: CreateSessionRequest, request: Request, response: Response) -> CreateSessionResponse:
-    """Exchange demo passcode + mode for same-origin HttpOnly session cookie."""
+    """Issue same-origin HttpOnly/SameSite=Strict session cookie for guest or passcode auth."""
     _check_same_origin(request)
     state = _get_state(request)
     settings: Settings = state.settings
 
-    expected_passcode = settings.demo_passcode.get_secret_value().strip() or DEFAULT_LOCAL_PASSCODE
-    if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
-        raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
-
-    if payload.mode == "real" and (not settings.allow_real_mode or getattr(state, "strict_public_policy", True)):
+    client_ip = _resolve_client_ip(request, settings)
+    ip_limiter: SessionRateLimiter | None = getattr(state, "session_ip_limiter", None)
+    if ip_limiter is not None and not ip_limiter.check_and_record(client_ip):
         raise _api_error(
-            403,
-            code="real_mode_disabled_in_deployment",
-            message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions. Use fictional demonstration mode.",
+            429,
+            code="rate_limit_exceeded",
+            message="Too many session creation requests. Please retry later.",
+            retryable=True,
         )
 
+    auth_kind: AuthKind = "guest" if payload.guest is True else "passcode"
+    if auth_kind == "guest":
+        if not settings.allow_guest_sessions:
+            raise _api_error(
+                403,
+                code="guest_sessions_disabled",
+                message="Passcode-free guest sessions are disabled in this deployment.",
+            )
+    else:
+        assert payload.passcode is not None
+        configured_passcode = settings.demo_passcode.get_secret_value().strip()
+        if not configured_passcode and settings.environment == "production":
+            raise _api_error(401, code="invalid_passcode", message="Legacy passcode authentication is not configured.")
+        expected_passcode = configured_passcode or DEFAULT_LOCAL_PASSCODE
+        if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
+            raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
+
+    if payload.mode == "real":
+        if not settings.allow_real_mode or getattr(state, "strict_public_policy", True):
+            raise _api_error(
+                403,
+                code="real_mode_disabled_in_deployment",
+                message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions. Use fictional demonstration mode.",
+            )
+        if auth_kind == "guest" and not settings.allow_guest_real_mode:
+            raise _api_error(
+                403,
+                code="guest_real_mode_denied",
+                message="Guest sessions are limited to demonstration fixture mode.",
+            )
+
+    ttl_seconds = (
+        settings.guest_session_ttl_seconds if auth_kind == "guest" else settings.session_ttl_seconds
+    )
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
     raw_token = secrets.token_urlsafe(32)
     token_hash = _hash_token(raw_token, state.session_secret)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
 
-    state.repo.create_session(
-        session_id=session_id,
-        auth_token_hash=token_hash,
-        mode=payload.mode,
-        expires_at=expires_at,
-    )
+    session_lock = getattr(state, "session_lock", state.submission_lock)
+    with session_lock:
+        now_utc = datetime.now(timezone.utc)
+        active_count = state.repo.count_active_sessions(now=now_utc)
+        if active_count >= settings.max_active_sessions:
+            state.repo.purge_expired_sessions(now=now_utc)
+            active_count = state.repo.count_active_sessions(now=now_utc)
+        if active_count >= settings.max_active_sessions:
+            raise _api_error(
+                429,
+                code="global_session_limit_reached",
+                message="Maximum active sessions reached. Please retry later.",
+                retryable=True,
+            )
+
+        expires_at = now_utc + timedelta(seconds=ttl_seconds)
+        state.repo.create_session(
+            session_id=session_id,
+            auth_token_hash=token_hash,
+            mode=payload.mode,
+            auth_kind=auth_kind,
+            expires_at=expires_at,
+            created_at=now_utc,
+        )
+
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
+        path="/",
         httponly=True,
         samesite="strict",
         secure=_is_secure_cookie(request, settings),
-        max_age=8 * 3600,
+        max_age=ttl_seconds,
     )
-    return CreateSessionResponse(session_id=session_id, mode=payload.mode, expires_at=expires_at.isoformat())
+    return CreateSessionResponse(
+        session_id=session_id,
+        auth_kind=auth_kind,
+        mode=payload.mode,
+        expires_at=expires_at.isoformat(),
+    )
 
 
 @router.get("/companies")
@@ -478,15 +694,51 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
             code="real_mode_disabled_in_deployment",
             message="Real-market mode is disabled in this public deployment due to market-data redistribution restrictions. Use fictional demonstration mode.",
         )
-    if payload.data_mode == "real" and session.get("mode") != "real":
+    if payload.data_mode != session.get("mode"):
         raise _api_error(
             403,
             code="session_mode_mismatch",
-            message="Real-market runs require an active real-mode session.",
+            message=f"Runs with data_mode='{payload.data_mode}' require an active '{payload.data_mode}' session.",
         )
 
-    effective_model_mode: ModelMode = payload.model_mode or settings.model_mode
-    if effective_model_mode == "live" and not payload.deterministic_only:
+    # Resolve legacy defaults cleanly before checking cross-mode fallback conflicts.
+    if payload.requested_execution_mode is not None:
+        requested_mode: ExecutionMode = payload.requested_execution_mode
+        if requested_mode == "offline":
+            effective_model_mode: ModelMode = "mock"
+            effective_deterministic_only = True
+        elif requested_mode == "legacy_mock":
+            effective_model_mode = "mock"
+            effective_deterministic_only = False
+        elif requested_mode == "live":
+            effective_model_mode = "live"
+            effective_deterministic_only = False
+        else:  # replay
+            effective_model_mode = payload.model_mode or settings.model_mode
+            effective_deterministic_only = False
+    elif payload.deterministic_only:
+        requested_mode = "offline"
+        effective_model_mode = "mock"
+        effective_deterministic_only = True
+    else:
+        effective_model_mode = payload.model_mode or settings.model_mode
+        requested_mode = "live" if effective_model_mode == "live" else "legacy_mock"
+        effective_deterministic_only = False
+
+    if payload.allow_provider_fallback is True and requested_mode != "live":
+        raise _api_error(
+            422,
+            code="CONFLICTING_EXECUTION_MODE",
+            message="allow_provider_fallback=true is only permitted when execution mode resolves to 'live'.",
+        )
+    if requested_mode == "replay":
+        raise _api_error(
+            503,
+            code="replay_not_enabled",
+            message="Replay execution mode is not yet enabled in this milestone.",
+        )
+
+    if effective_model_mode == "live" and not effective_deterministic_only:
         if not settings.gemini_api_key.get_secret_value().strip() or not settings.gemini_model.strip():
             raise _api_error(503, code="live_model_unconfigured", message="Live Gemini model credentials or model ID missing.")
 
@@ -523,7 +775,10 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
             "as_of": normalized_client_as_of,
             "data_mode": payload.data_mode,
             "model_mode": effective_model_mode,
-            "deterministic_only": payload.deterministic_only,
+            "deterministic_only": effective_deterministic_only,
+            "requested_mode": requested_mode,
+            "allow_provider_fallback": payload.allow_provider_fallback,
+            "replay_run_id": payload.replay_run_id,
         }
     )
     with connect(state.db_path) as conn:
@@ -548,7 +803,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     if active_runs:
         raise _api_error(429, code="session_active_run_limit", message="Only one active run per session is permitted.", retryable=True)
 
-    if effective_model_mode == "live" and not payload.deterministic_only:
+    if effective_model_mode == "live" and not effective_deterministic_only:
         try:
             state.budget_gate.check_and_reserve_run(planned_calls=8, estimated_input_tokens=20_000)
         except BudgetExhaustedError as exc:
@@ -580,10 +835,12 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
                 "request_body_hash": request_body_hash,
                 "pipeline_stage": "queued",
                 "data_mode": payload.data_mode,
+                "requested_mode": requested_mode,
+                "allow_provider_fallback": payload.allow_provider_fallback,
                 "is_synthetic": payload.data_mode != "real",
                 "fixture_label": "FICTIONAL_FIXTURE" if payload.data_mode != "real" else None,
                 "explicit_as_of": explicit_as_of,
-                "deterministic_only": payload.deterministic_only,
+                "deterministic_only": effective_deterministic_only,
             },
         )
         state.worker.enqueue(
@@ -596,7 +853,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
                 model_mode=effective_model_mode,
                 adapter_override=getattr(state, "adapter_override", None),
                 real_providers=getattr(state, "real_providers", None),
-                deterministic_only=payload.deterministic_only,
+                deterministic_only=effective_deterministic_only,
             )
         )
     except IdempotencyConflictError as exc:
@@ -626,6 +883,19 @@ def _get_scoped_bundle(request: Request, run_id: str, session_id: str) -> dict[s
         return state.repo.get_run_bundle(run_id, session_id=session_id)
     except (RecordNotFoundError, SessionIsolationError) as exc:
         raise _api_error(404, code="run_not_found", message="Research run not found.") from exc
+
+
+def _run_mode_summary(run: ResearchRun, manifest: dict[str, Any]) -> tuple[ExecutionMode, ExecutionMode | None]:
+    """Derive requested_mode and actual_mode (null before completion or on failure)."""
+    requested_mode: ExecutionMode = manifest.get("requested_mode") or (
+        "offline"
+        if manifest.get("deterministic_only")
+        else ("live" if run.model_mode == "live" else "legacy_mock")
+    )
+    actual_mode: ExecutionMode | None = (
+        None if run.status in ("queued", "running", "failed") else requested_mode
+    )
+    return requested_mode, actual_mode
 
 
 def _enforce_read_policy(
@@ -791,6 +1061,7 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "completed": 100,
         "failed": 100,
     }.get(run.stage, 0)
+    run_requested_mode, run_actual_mode = _run_mode_summary(run, manifest)
     return {
         "run_id": run.run_id,
         "parent_id": run.parent_id,
@@ -803,6 +1074,8 @@ def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_re
         "created_at": run.created_at.isoformat(),
         "completed_at": run.completed_at.isoformat() if run.completed_at else None,
         "mode": {"data_mode": run.data_mode, "model_mode": run.model_mode},
+        "requested_mode": run_requested_mode,
+        "actual_mode": run_actual_mode,
         "errors": run.error.model_dump(mode="json") if run.error else None,
         "usage": bundle.get("usage"),
         "manifest": manifest,
@@ -924,6 +1197,7 @@ def export_run_bundle(
     run = bundle["run"]
     raw_manifest = bundle.get("manifest") or {}
     manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}
+    export_requested_mode, export_actual_mode = _run_mode_summary(run, manifest)
     return {
         "schema_version": "1.0",
         "exported_at": datetime.now(timezone.utc).isoformat(),
@@ -933,6 +1207,8 @@ def export_run_bundle(
         "status": run.status,
         "data_mode": run.data_mode,
         "model_mode": run.model_mode,
+        "requested_mode": export_requested_mode,
+        "actual_mode": export_actual_mode,
         "manifest": manifest,
         "usage": bundle.get("usage"),
         "thesis": bundle["thesis"].model_dump(mode="json") if bundle["thesis"] else None,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import threading
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -53,6 +54,7 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         run_migrations(resolved_db, resolved_migrations)
         recover_unfinished_runs(resolved_db)
+        repo.purge_expired_sessions()
         active_reg = getattr(application.state, "register", resolved_register)
         repo.purge_expired_or_revoked_evidence(active_reg)
         application.state.worker.start()
@@ -69,18 +71,23 @@ def create_app(
 
     repo = ResearchRepository(resolved_db, register=resolved_register,
                               register_provider=lambda: application.state.register)
-    secret = resolved_settings.session_secret.get_secret_value().strip() or secrets.token_hex(32)
+    try:
+        resolved_secret = resolved_settings.resolve_v2_session_secret()
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    secret = resolved_secret or secrets.token_hex(32)
 
     def _lookup_session_by_token_hash(token_hash: str) -> dict[str, str] | None:
         with connect(resolved_db) as conn:
             row = conn.execute(
-                "SELECT session_id, mode, expires_at, created_at FROM sessions WHERE auth_token_hash = ?",
+                "SELECT session_id, mode, expires_at, created_at, auth_kind FROM sessions WHERE auth_token_hash = ?",
                 (token_hash,),
             ).fetchone()
             return dict(row) if row is not None else None
 
     application.state.settings = resolved_settings
     application.state.submission_lock = threading.Lock()
+    application.state.session_lock = threading.Lock()
     application.state.repo = repo
     application.state.db_path = resolved_db
     application.state.fixtures_dir = resolved_fixtures
@@ -88,6 +95,9 @@ def create_app(
     application.state.lookup_session_by_token_hash = _lookup_session_by_token_hash
     application.state.budget_gate = budget_gate or ApplicationBudgetGate()
     application.state.rate_limiter = SessionRateLimiter(max_per_minute=5)
+    application.state.session_ip_limiter = SessionRateLimiter(
+        max_per_minute=resolved_settings.session_rate_limit_per_minute
+    )
     application.state.adapter_override = adapter_override
     application.state.register = resolved_register
     application.state.strict_public_policy = strict_public_policy
@@ -108,6 +118,26 @@ def create_app(
                 "stage": "queued", "retryable": False, "request_id": "shock_validation",
                 "fields": [{"loc": e["loc"], "type": e["type"]} for e in exc.errors()],
             }})
+        for err in exc.errors():
+            msg = str(err.get("msg") or "")
+            if "CONFLICTING_EXECUTION_MODE:" in msg:
+                clean = msg.split("CONFLICTING_EXECUTION_MODE:", 1)[1].strip()
+                return JSONResponse(status_code=422, content={"detail": {
+                    "code": "CONFLICTING_EXECUTION_MODE",
+                    "message": clean or "Conflicting execution-mode parameters.",
+                    "stage": "queued",
+                    "retryable": False,
+                    "request_id": f"req_{uuid.uuid4().hex[:10]}",
+                }})
+            if "INVALID_SESSION_AUTH:" in msg:
+                clean = msg.split("INVALID_SESSION_AUTH:", 1)[1].strip()
+                return JSONResponse(status_code=422, content={"detail": {
+                    "code": "VALIDATION_ERROR",
+                    "message": clean or "Invalid session authentication parameters.",
+                    "stage": "queued",
+                    "retryable": False,
+                    "request_id": f"req_{uuid.uuid4().hex[:10]}",
+                }})
         return await request_validation_exception_handler(request, exc)
 
     @application.middleware("http")

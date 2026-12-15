@@ -49,7 +49,12 @@ def test_T_NFR07_01_fresh_migration_creates_tables_and_indexes(tmp_path: Path) -
     db_path = tmp_path / "fresh.db"
     applied = run_migrations(db_path)
 
-    assert applied == ["001_initial.sql", "002_replay_inputs.sql", "003_run_sources.sql"]
+    assert applied == [
+        "001_initial.sql",
+        "002_replay_inputs.sql",
+        "003_run_sources.sql",
+        "004_session_auth_kind.sql",
+    ]
 
     conn = connect(db_path)
     try:
@@ -73,7 +78,12 @@ def test_T_NFR07_01_fresh_migration_creates_tables_and_indexes(tmp_path: Path) -
 
 def test_T_NFR07_02_idempotent_migrations_preserve_existing_data(tmp_path: Path) -> None:
     db_path = tmp_path / "idempotent.db"
-    assert run_migrations(db_path) == ["001_initial.sql", "002_replay_inputs.sql", "003_run_sources.sql"]
+    assert run_migrations(db_path) == [
+        "001_initial.sql",
+        "002_replay_inputs.sql",
+        "003_run_sources.sql",
+        "004_session_auth_kind.sql",
+    ]
 
     now = datetime.now(timezone.utc)
     conn = connect(db_path)

@@ -57,7 +57,7 @@ from backend.app.sources.real_pilot import (
     slice_bundle_as_of,
     verify_rbi_submission_against_official,
 )
-from backend.app.sources.registry import SourceRightsRegister, get_default_register
+from backend.app.sources.registry import SourceRightsRegister, get_default_register, get_v2_public_register
 from backend.app.sources.sec_edgar import (
     SecEdgarError,
     SecFilingExtraction,
@@ -132,10 +132,11 @@ def _ensure_icici_company_row(
     repo: ResearchRepository,
     *,
     sector_evidence: EvidenceRecord | None,
+    register: SourceRightsRegister | None = None,
 ) -> None:
     """Ensure ICICIBANK company row exists without fabricating verified evidence (P9)."""
     if sector_evidence is not None:
-        repo.save_evidence(sector_evidence)
+        repo.save_evidence(sector_evidence, register=register)
     with connect(repo.db_path) as conn, transaction(conn):
         conn.execute(
             """
@@ -343,7 +344,7 @@ def execute_real_research_run(
     from backend.app.orchestration.pipeline import build_model_adapter
 
     as_of_dt = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=timezone.utc)
-    reg = register or get_default_register()
+    reg = register or get_v2_public_register()
     prov = providers or RealDataProviders()
 
     def _stage(stage: str, status: str, stage_status: str, msg: str) -> None:
@@ -381,9 +382,9 @@ def execute_real_research_run(
 
     _stage("compliance", "running", "started", "ingesting: retrieving rights-cleared NSE, SEC EDGAR, and GDELT sources")
 
-    # Enforce default-deny rights fail-closed for retrieval, derived_output, display_export, and storage
-    reg.require_operations_permitted("nse_mcp_bhavcopy", ("retrieval", "derived_output", "display_export"))
-    reg.require_operations_permitted("sec_edgar", ("retrieval", "storage", "derived_output", "display_export"))
+    # Enforce default-deny rights fail-closed for retrieval, derived_output, display, export, and storage
+    reg.require_operations_permitted("nse_mcp_bhavcopy", ("retrieval", "derived_output", "display"))
+    reg.require_operations_permitted("sec_edgar", ("retrieval", "storage", "derived_output", "display"))
 
     nse_bundle = prov.fetch_nse(symbol=company_id, register=reg)
     explicit_as_of_date = as_of_dt.date() if intent_manifest.get("explicit_as_of") else None
@@ -467,7 +468,7 @@ def execute_real_research_run(
         allowed_for_ai = list(pilot.model_transfer_allowed_claims)
         excluded_from_ai = sorted(set(pilot.model_transfer_excluded_sources) | {"nse_mcp_bhavcopy", "rbi_official"})
 
-        _ensure_icici_company_row(repo, sector_evidence=sec_filing.evidence)
+        _ensure_icici_company_row(repo, sector_evidence=sec_filing.evidence, register=reg)
         admitted_evidence.append(sec_filing.evidence)
         admitted_claims.append(sec_filing.claim)
         repo.save_claim(sec_filing.claim, evidence_ids=[sec_filing.evidence.evidence_id])
@@ -572,6 +573,19 @@ def execute_real_research_run(
     active_model_id = settings.gemini_model if model_mode == "live" else "mock-deterministic-v1"
     api_error: ApiError | None = None
 
+    # Re-evaluate at the dispatch boundary; policy may have changed after the
+    # worker dequeued this run.
+    reg = repo.current_register()
+    if not reg.is_operation_permitted("sec_edgar", "model_transfer"):
+        allowed_for_ai = []
+    if model_mode == "live":
+        destination = "gemini_paid" if settings.enable_real_ai_transfer else "gemini_unpaid"
+        if not settings.enable_real_ai_transfer or not all(
+            reg.is_destination_transfer_permitted(
+                source_id, destination, real_ai_transfer_enabled=settings.enable_real_ai_transfer
+            ) for source_id in {"sec_edgar"}
+        ):
+            allowed_for_ai = []
     if not deterministic_only and allowed_for_ai:
         research_context_mode = "restricted_context_ai_research"
         _stage(
@@ -1035,7 +1049,11 @@ def execute_real_market_shock(
                 rights_model_transfer="denied",
             ),
         )
-        repo.save_evidence(screened_evidence)
+        # Zero-TTL / storage-denied sources (e.g., rbi_official) MUST NOT persist raw/quarantined rows to SQLite.
+        if reg.is_operation_permitted(screened_evidence.source_id, "storage"):
+            entry = reg.get(screened_evidence.source_id)
+            if entry is not None and entry.storage_ttl_seconds != 0:
+                repo.save_evidence(screened_evidence, register=reg)
 
     _stage(
         "compliance",

@@ -52,6 +52,8 @@ def _build_fixture_register() -> SourceRightsRegister:
             "storage": "allowed",
             "excerpts": "allowed",
             "derived_output": "allowed",
+            "display": "allowed",
+            "export": "allowed",
             "display_export": "allowed",
             "model_transfer": "allowed",
         }
@@ -254,7 +256,9 @@ def execute_research_run(
         if data_mode != "fixture":
             raise ValueError(f"Unsupported data_mode '{data_mode}'.")
         active_register.require_operations_permitted("fictional_fixture", ("retrieval",))
-        active_register.require_operations_permitted("fictional_fixture", ("storage", "model_transfer", "derived_output"))
+        active_register.require_operations_permitted(
+            "fictional_fixture", ("storage", "model_transfer", "derived_output", "display")
+        )
         if parent is not None:
             if frozen is None or frozen["policy_hash"] != policy.policy_hash or frozen["as_of"] != as_of_dt.isoformat():
                 raise ValueError("Frozen replay inputs or policy do not match controlled replay.")
@@ -318,7 +322,7 @@ def execute_research_run(
                     rights_model_transfer="allowed",
                 ),
             )
-        repo.save_evidence(sector_ev)
+        repo.save_evidence(sector_ev, register=active_register)
         with connect(repo.db_path) as conn, transaction(conn):
             conn.execute(
                 """
@@ -336,14 +340,14 @@ def execute_research_run(
                 ),
             )
         for ev in admission.evidence_records:
-            repo.save_evidence(ev)
+            repo.save_evidence(ev, register=active_register)
         ev_ids_for_claim: dict[str, list[str]] = {}
         for link in admission.claim_evidence:
             ev_ids_for_claim.setdefault(link.claim_id, []).append(link.evidence_id)
         for claim in admission.allowed_claims:
-            repo.save_claim(claim, evidence_ids=ev_ids_for_claim.get(claim.claim_id, []))
+            repo.save_claim(claim, evidence_ids=ev_ids_for_claim.get(claim.claim_id, []), source_ids=["fictional_fixture"])
         for claim in admission.excluded_claims:
-            repo.save_claim(claim, evidence_ids=ev_ids_for_claim.get(claim.claim_id, []))
+            repo.save_claim(claim, evidence_ids=ev_ids_for_claim.get(claim.claim_id, []), source_ids=["fictional_fixture"])
         _stage(
             "compliance",
             "running",
@@ -362,7 +366,7 @@ def execute_research_run(
             policy=policy,
         )
         for c_claim in calc_claims:
-            repo.save_claim(c_claim, evidence_ids=[])
+            repo.save_claim(c_claim, evidence_ids=[], source_ids=["fictional_fixture"])
         snapshot_hash, feature_hash = numerical_inputs(
             bundle, admission.allowed_claims, calc_claims, forecast, quant_summary,
             company_id, as_of_dt, policy,
@@ -419,7 +423,7 @@ def execute_research_run(
         latest_price_ev_id = company_bars[-1].evidence_id if company_bars else company_meta.sector_evidence_id
         price_ev = next((e for e in bundle.evidence_records if e.evidence_id == latest_price_ev_id), None)
         if price_ev is not None:
-            repo.save_evidence(price_ev)
+            repo.save_evidence(price_ev, register=active_register)
         risk_input = CompanyRiskInput(
             company_id=company_id,
             sector=company_meta.sector,

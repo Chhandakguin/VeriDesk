@@ -39,13 +39,20 @@ from backend.app.schemas.runs import ResearchRun, ShockEvent
 def _make_repo(tmp_path: Path) -> ResearchRepository:
     db_path = tmp_path / "records.db"
     run_migrations(db_path)
-    return ResearchRepository(db_path)
+    from backend.app.sources.registry import SourceRightsRegister, SourceRightsEntry, SourcePermissions, get_default_register
+    return ResearchRepository(db_path, register=SourceRightsRegister([
+        *get_default_register().list_sources(),
+        SourceRightsEntry(source_id="src_fixture", provider="synthetic_fixture",
+                          permissions=SourcePermissions(retrieval="allowed", storage="allowed",
+                                                        excerpts="allowed", derived_output="allowed",
+                                                        display="allowed", export="allowed"))
+    ]))
 
 
 def _seed_claim(repo: ResearchRepository, claim_id: str = "claim-1") -> None:
     now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
     repo.upsert_source(
-        source_id="src-fixture",
+        source_id="src_fixture",
         provider="synthetic_fixture",
         terms_version="v1",
         rights={"display": "allowed", "storage": "allowed"},
@@ -54,7 +61,7 @@ def _seed_claim(repo: ResearchRepository, claim_id: str = "claim-1") -> None:
     )
     ev = EvidenceRecord(
         evidence_id=f"ev-{claim_id}",
-        source_id="src-fixture",
+        source_id="src_fixture",
         company_id="COMP-ALPHA",
         canonical_locator="fixture://alpha/filing-q2",
         passage_locator="section:revenue:line12",

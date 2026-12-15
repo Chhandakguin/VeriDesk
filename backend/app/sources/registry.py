@@ -20,6 +20,8 @@ OperationName = Literal[
     "storage",
     "excerpts",
     "derived_output",
+    "display",
+    "export",
     "display_export",
     "model_transfer",
     "attribution",
@@ -31,6 +33,8 @@ ALL_PERMISSION_OPERATIONS: tuple[OperationName, ...] = (
     "storage",
     "excerpts",
     "derived_output",
+    "display",
+    "export",
     "display_export",
     "model_transfer",
     "attribution",
@@ -66,6 +70,8 @@ class SourcePermissions(BaseModel):
     storage: PermissionState = "unknown"
     excerpts: PermissionState = "unknown"
     derived_output: PermissionState = "unknown"
+    display: PermissionState = "unknown"
+    export: PermissionState = "unknown"
     display_export: PermissionState = "unknown"
     model_transfer: PermissionState = "unknown"
     attribution: PermissionState = "unknown"
@@ -142,12 +148,28 @@ class SourceRightsRegister:
         source_id: str,
         operation: OperationName,
     ) -> bool:
-        """Fail-closed check: True only if registered, not excluded, and allowed."""
+        """Fail-closed check: True only if registered, not excluded, and allowed.
+
+        Separates display and export independently: legacy ``display_export`` never
+        grants ``display`` or ``export`` on its own, while ``display_export="denied"``
+        blocks both.
+        """
         if operation not in ALL_PERMISSION_OPERATIONS:
             return False
         entry = self._entries.get(source_id)
         if entry is None or entry.excluded:
             return False
+        perms = entry.permissions
+        if operation == "display":
+            return perms.display == "allowed" and perms.display_export != "denied"
+        if operation == "export":
+            return perms.export == "allowed" and perms.display_export != "denied"
+        if operation == "display_export":
+            return (
+                perms.display == "allowed"
+                and perms.export == "allowed"
+                and perms.display_export != "denied"
+            )
         return entry.get_permission_state(operation) == "allowed"
 
     def require_operation_permitted(
@@ -178,7 +200,45 @@ class SourceRightsRegister:
                 state="denied",
                 reason=entry.exclusion_reason or "Source is excluded.",
             )
-        state = entry.get_permission_state(operation)
+        perms = entry.permissions
+        if operation == "display":
+            if perms.display_export == "denied":
+                raise SourceRightsError(
+                    source_id=source_id,
+                    operation="display",
+                    state="denied",
+                    reason="Permission 'display' blocked by legacy display_export='denied'.",
+                )
+            state = perms.display
+        elif operation == "export":
+            if perms.display_export == "denied":
+                raise SourceRightsError(
+                    source_id=source_id,
+                    operation="export",
+                    state="denied",
+                    reason="Permission 'export' blocked by legacy display_export='denied'.",
+                )
+            state = perms.export
+        elif operation == "display_export":
+            if perms.display == "denied" or perms.export == "denied" or perms.display_export == "denied":
+                raise SourceRightsError(
+                    source_id=source_id,
+                    operation="display_export",
+                    state="denied",
+                    reason="Display and export require both independent permissions to be allowed.",
+                )
+            if perms.display != "allowed" or perms.export != "allowed":
+                missing_state = perms.display if perms.display != "allowed" else perms.export
+                raise SourceRightsError(
+                    source_id=source_id,
+                    operation="display_export",
+                    state=missing_state,
+                    reason="Legacy display_export cannot grant access without both display and export allowed.",
+                )
+            return entry
+        else:
+            state = entry.get_permission_state(operation)
+
         if state != "allowed":
             raise SourceRightsError(
                 source_id=source_id,
@@ -187,6 +247,22 @@ class SourceRightsRegister:
                 reason=f"Permission '{operation}' is '{state}' (requires 'allowed').",
             )
         return entry
+
+    def is_destination_transfer_permitted(
+        self,
+        source_id: str,
+        destination: str,
+        *,
+        real_ai_transfer_enabled: bool = False,
+    ) -> bool:
+        """Fail-closed destination-specific AI model transfer check."""
+        if not self.is_operation_permitted(source_id, "model_transfer"):
+            return False
+        if source_id == "fictional_fixture":
+            return destination in ("mock", "offline", "gemini_unpaid", "gemini_paid", "groq_standard", "groq_zdr")
+        if not real_ai_transfer_enabled:
+            return False
+        return destination in ("gemini_paid", "groq_zdr")
 
     def require_operations_permitted(
         self,
@@ -266,6 +342,8 @@ def _build_default_entries() -> list[SourceRightsEntry]:
                 storage="allowed",
                 excerpts="allowed",
                 derived_output="allowed",
+                display="allowed",
+                export="allowed",
                 display_export="allowed",
                 model_transfer="allowed",
                 attribution="allowed",
@@ -317,6 +395,8 @@ def _build_default_entries() -> list[SourceRightsEntry]:
                 storage="denied",
                 excerpts="denied",
                 derived_output="allowed",
+                display="allowed",
+                export="allowed",
                 display_export="allowed",
                 model_transfer="denied",
                 attribution="allowed",
@@ -339,6 +419,8 @@ def _build_default_entries() -> list[SourceRightsEntry]:
                 storage="allowed",
                 excerpts="allowed",
                 derived_output="allowed",
+                display="allowed",
+                export="allowed",
                 display_export="allowed",
                 model_transfer="allowed",
                 attribution="allowed",
@@ -363,6 +445,8 @@ def _build_default_entries() -> list[SourceRightsEntry]:
                 storage="denied",
                 excerpts="allowed",
                 derived_output="allowed",
+                display="allowed",
+                export="allowed",
                 display_export="allowed",
                 model_transfer="unknown",
                 attribution="allowed",
@@ -385,6 +469,8 @@ def _build_default_entries() -> list[SourceRightsEntry]:
                 storage="allowed",
                 excerpts="denied",
                 derived_output="allowed",
+                display="allowed",
+                export="allowed",
                 display_export="allowed",
                 model_transfer="allowed",
                 attribution="allowed",
@@ -495,3 +581,30 @@ def _build_default_entries() -> list[SourceRightsEntry]:
 def get_default_register() -> SourceRightsRegister:
     """Construct a fresh default-deny SourceRightsRegister with documented candidates."""
     return SourceRightsRegister(_build_default_entries())
+
+
+def get_v2_public_register() -> SourceRightsRegister:
+    """Construct strict M2-1 public register: EDGAR filings & fixtures cleared; AI transfer/market data/RBI/GDELT gated."""
+    strict_entries: list[SourceRightsEntry] = []
+    for entry in _build_default_entries():
+        if entry.source_id == "fictional_fixture":
+            strict_entries.append(entry)
+        elif entry.source_id == "sec_edgar":
+            strict_entries.append(
+                entry.model_copy(
+                    update={
+                        "permissions": entry.permissions.model_copy(
+                            update={"model_transfer": "denied"}
+                        )
+                    }
+                )
+            )
+        elif entry.excluded:
+            strict_entries.append(entry)
+        else:
+            strict_entries.append(
+                entry.model_copy(
+                    update={"permissions": SourcePermissions.all_denied()}
+                )
+            )
+    return SourceRightsRegister(strict_entries)

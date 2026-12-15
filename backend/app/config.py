@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     secure_cookies: bool | None = None
     trusted_origins: list[str] = Field(default_factory=list)
     allow_real_mode: bool = True
+    sec_user_agent: str = ""
+    enable_real_ai_transfer: bool = False
+    enable_url_fetch: bool = False
+    enable_real_market_data: bool = False
 
 
 @lru_cache(maxsize=1)

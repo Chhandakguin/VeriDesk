@@ -33,6 +33,7 @@ from backend.app.records.db import connect
 from backend.app.records.hashing import canonical_hash
 from backend.app.records.repository import (
     IdempotencyConflictError,
+    MissingSourceLineageError,
     RecordNotFoundError,
     ResearchRepository,
     SessionIsolationError,
@@ -41,7 +42,12 @@ from backend.app.schemas.common import Identifier, NonEmptyStr, StrictModel, val
 from backend.app.schemas.risk import DataMode, ModelMode
 from backend.app.schemas.runs import ResearchRun
 from backend.app.sources.import_csv import FixtureBundle, load_fixture_bundle
-from backend.app.sources.registry import SourceRightsRegister, get_default_register
+from backend.app.sources.registry import (
+    SourceRightsError,
+    SourceRightsRegister,
+    get_default_register,
+)
+from backend.app.sources.sec_edgar import ingest_edgar_snapshot, SecEdgarError
 
 SESSION_COOKIE_NAME = "pw_session"
 DEFAULT_LOCAL_PASSCODE = "promptwaves-demo"
@@ -287,17 +293,46 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
     real_mode_rights_ok = (
         register.is_operation_permitted("nse_mcp_bhavcopy", "retrieval")
         and register.is_operation_permitted("nse_mcp_bhavcopy", "derived_output")
-        and register.is_operation_permitted("nse_mcp_bhavcopy", "display_export")
+        and register.is_operation_permitted("nse_mcp_bhavcopy", "display")
+        and register.is_operation_permitted("nse_mcp_bhavcopy", "export")
         and register.is_operation_permitted("sec_edgar", "retrieval")
         and register.is_operation_permitted("sec_edgar", "storage")
         and register.is_operation_permitted("sec_edgar", "derived_output")
-        and register.is_operation_permitted("sec_edgar", "display_export")
+        and register.is_operation_permitted("sec_edgar", "display")
+        and register.is_operation_permitted("sec_edgar", "export")
     )
-    real_mode_available = bool(settings.allow_real_mode and real_mode_rights_ok)
+    # Full real pipeline still needs licensed equity prices and validated AI
+    # transfer. Filings readiness is independent of that blocked path.
+    real_mode_available = bool(
+        not getattr(state, "strict_public_policy", True)
+        and settings.allow_real_mode and real_mode_rights_ok
+    )
     if settings.data_mode == "real" and not settings.allow_real_mode:
         blockers.append("real_mode_disabled_by_deployment_policy")
     elif settings.data_mode == "real" and not real_mode_rights_ok:
         blockers.append("real_mode_rights_unavailable")
+
+    filings_ready = (
+        register.is_operation_permitted("sec_edgar", "retrieval")
+        and register.is_operation_permitted("sec_edgar", "storage")
+        and register.is_operation_permitted("sec_edgar", "excerpts")
+        and register.is_operation_permitted("sec_edgar", "derived_output")
+        and register.is_operation_permitted("sec_edgar", "display")
+        and register.is_operation_permitted("sec_edgar", "export")
+    )
+    if filings_ready:
+        try:
+            for symbol in ("ICICIBANK", "HDFCBANK"):
+                ingest_edgar_snapshot(symbol, register=register)
+        except (SecEdgarError, OSError, ValueError, KeyError):
+            filings_ready = False
+    capabilities = {
+        "filings": bool(filings_ready),
+        "claims": False,
+        "ai": False,
+        "forecasts": False,
+        "backtests": False,
+    }
 
     ready = db_ok and not blockers
     if not ready:
@@ -309,6 +344,7 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
         "db_ok": db_ok,
         "data_mode": settings.data_mode,
         "real_mode_available": real_mode_available,
+        "capabilities": capabilities,
         "supported_real_companies": sorted(SUPPORTED_REAL_COMPANIES),
         "model_mode": settings.model_mode,
         "configured_model": settings.gemini_model or None,
@@ -337,7 +373,7 @@ def create_session(payload: CreateSessionRequest, request: Request, response: Re
     if not hmac.compare_digest(payload.passcode.encode("utf-8"), expected_passcode.encode("utf-8")):
         raise _api_error(401, code="invalid_passcode", message="Invalid demo passcode.")
 
-    if payload.mode == "real" and not settings.allow_real_mode:
+    if payload.mode == "real" and (not settings.allow_real_mode or getattr(state, "strict_public_policy", True)):
         raise _api_error(
             403,
             code="real_mode_disabled_in_deployment",
@@ -436,7 +472,7 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
     repo: ResearchRepository = state.repo
     session_id = session["session_id"]
 
-    if payload.data_mode == "real" and not settings.allow_real_mode:
+    if payload.data_mode == "real" and (not settings.allow_real_mode or getattr(state, "strict_public_policy", True)):
         raise _api_error(
             403,
             code="real_mode_disabled_in_deployment",
@@ -585,10 +621,44 @@ def _create_run(payload, request, idempotency_key, session) -> CreateRunResponse
 
 def _get_scoped_bundle(request: Request, run_id: str, session_id: str) -> dict[str, Any]:
     state = _get_state(request)
+    state.repo.purge_expired_or_revoked_evidence(getattr(state, "register", None) or get_default_register())
     try:
         return state.repo.get_run_bundle(run_id, session_id=session_id)
     except (RecordNotFoundError, SessionIsolationError) as exc:
         raise _api_error(404, code="run_not_found", message="Research run not found.") from exc
+
+
+def _enforce_read_policy(
+    request: Request,
+    bundle: dict[str, Any],
+    *,
+    operation: Literal["display", "export"],
+    check_derived: bool = True,
+) -> SourceRightsRegister:
+    """Enforce durable source lineage and current-policy read rights via repository boundary."""
+    state = _get_state(request)
+    register: SourceRightsRegister = getattr(state, "register", None) or get_default_register()
+    run = bundle["run"]
+    try:
+        state.repo.enforce_run_rights(
+            run.run_id,
+            session_id=run.session_id,
+            operations=(operation,),
+            register=register,
+            check_derived=check_derived,
+        )
+    except MissingSourceLineageError as exc:
+        raise _api_error(403, code="source_lineage_missing", message="Source lineage unavailable.", stage="compliance") from exc
+    except (RecordNotFoundError, SessionIsolationError) as exc:
+        raise _api_error(404, code="run_not_found", message="Research run not found.") from exc
+    except SourceRightsError as exc:
+        raise _api_error(
+            403,
+            code=f"source_{exc.operation}_denied",
+            message=f"Access denied by current source rights policy for '{exc.source_id}' ({exc.operation}={exc.state}).",
+            stage="compliance",
+        ) from exc
+    return register
 
 
 @router.post("/runs/{run_id}/shocks", status_code=202, response_model=CreateShockResponse)
@@ -697,6 +767,8 @@ def get_comparison(run_id: str, request: Request, session: dict[str, Any] = Depe
     if not child["run"].parent_id:
         raise _api_error(409, code="comparison_requires_child", message="Comparison requires a child run ID.")
     parent = _get_scoped_bundle(request, child["run"].parent_id, session["session_id"])
+    _enforce_read_policy(request, parent, operation="display")
+    _enforce_read_policy(request, child, operation="display")
     return compare_bundles(parent, child)
 
 
@@ -704,6 +776,7 @@ def get_comparison(run_id: str, request: Request, session: dict[str, Any] = Depe
 def get_run(run_id: str, request: Request, session: dict[str, Any] = Depends(_require_session)) -> dict[str, Any]:
     """Return run status, stage events, manifest, arguments, thesis, forecasts, and portfolio."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    _enforce_read_policy(request, bundle, operation="display")
     run = bundle["run"]
     raw_manifest = bundle.get("manifest") or {}
     manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}
@@ -752,6 +825,7 @@ def list_run_evidence(
 ) -> dict[str, Any]:
     """Return paginated admitted/excluded claims and evidence decisions for a run."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    _enforce_read_policy(request, bundle, operation="display")
     manifest = bundle.get("manifest") or {}
     decisions = manifest.get("evidence_decisions", [])
     claims = bundle.get("run_claims", [])
@@ -796,10 +870,12 @@ def get_evidence_detail(
 ) -> dict[str, Any]:
     """Return rights-filtered evidence passage/row for a run."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    register = _enforce_read_policy(request, bundle, operation="display", check_derived=False)
+    state = _get_state(request)
     manifest = bundle.get("manifest") or {}
     decisions = manifest.get("evidence_decisions", [])
     decision = next((d for d in decisions if d.get("evidence_id") == evidence_id), None)
-    with connect(_get_state(request).db_path) as conn:
+    with connect(state.db_path) as conn:
         ev_row = conn.execute(
             """
             SELECT evidence_id, source_id, canonical_locator, passage_locator,
@@ -811,13 +887,24 @@ def get_evidence_detail(
     if decision is None or ev_row is None:
         raise _api_error(404, code="evidence_not_found", message="Evidence item not found for this run.")
     ev = dict(ev_row)
+    try:
+        register.require_operation_permitted(ev["source_id"], "display")
+    except SourceRightsError as exc:
+        raise _api_error(
+            403,
+            code="source_display_denied",
+            message=f"Display denied by current source rights policy for '{ev['source_id']}' ({exc.state}).",
+            stage="compliance",
+        ) from exc
+    excerpts_allowed = register.is_operation_permitted(ev["source_id"], "excerpts")
     return {
         "run_id": run_id,
         "evidence_id": ev["evidence_id"],
         "source_id": ev["source_id"],
         "canonical_locator": ev["canonical_locator"],
         "passage_locator": ev["passage_locator"],
-        "permitted_excerpt": ev["permitted_excerpt"],
+        "permitted_excerpt": ev["permitted_excerpt"] if excerpts_allowed else None,
+        "excerpts_redacted": not excerpts_allowed,
         "origin_cluster": ev["origin_cluster"],
         "published_at": ev["published_at"],
         "support_status": ev["status"],
@@ -833,6 +920,7 @@ def export_run_bundle(
 ) -> dict[str, Any]:
     """Return rights-filtered JSON audit export without raw model prompts or secrets."""
     bundle = _get_scoped_bundle(request, run_id, session["session_id"])
+    _enforce_read_policy(request, bundle, operation="export")
     run = bundle["run"]
     raw_manifest = bundle.get("manifest") or {}
     manifest = {k: v for k, v in raw_manifest.items() if k not in ("shock_raw_text", "shock_source_hint")}

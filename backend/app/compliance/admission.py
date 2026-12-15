@@ -173,11 +173,21 @@ def _resolve_rights_flags(
     if entry.excluded:
         return ("denied", "denied", "denied", "denied", "denied")
     perms = entry.permissions
+    r_display: RightsFlag = (
+        "allowed"
+        if registry.is_operation_permitted(source_id, "display")
+        else ("denied" if perms.display == "denied" or perms.display_export == "denied" else "unknown")
+    )
+    r_export: RightsFlag = (
+        "allowed"
+        if registry.is_operation_permitted(source_id, "export")
+        else ("denied" if perms.export == "denied" or perms.display_export == "denied" else "unknown")
+    )
     return (
         perms.retrieval,
         perms.storage,
-        perms.display_export,
-        perms.display_export,
+        r_display,
+        r_export,
         perms.model_transfer,
     )
 

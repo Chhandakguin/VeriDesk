@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from backend.app.records.db import connect, transaction, utc_now_iso
+from backend.app.sources.registry import OperationName, SourceRightsError, SourceRightsRegister
 from backend.app.schemas.agents import AgentArgument, JudgeThesis
 from backend.app.schemas.evidence import ClaimRecord, EvidenceRecord
 from backend.app.schemas.forecast import Forecast
@@ -41,6 +42,10 @@ class SessionIsolationError(RecordsError):
 
 class ImmutabilityError(RecordsError):
     """Raised when attempting to overwrite a finalized or immutable record."""
+
+
+class MissingSourceLineageError(RecordsError):
+    """Raised when durable run source lineage is missing (fail closed)."""
 
 
 class IdempotencyConflictError(RecordsError):
@@ -152,8 +157,17 @@ def _parse_portfolio(
 class ResearchRepository:
     """Session-isolated SQLite repository with atomic bundle commits."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, register: SourceRightsRegister | None = None,
+                 register_provider: Callable[[], SourceRightsRegister] | None = None) -> None:
         self.db_path = str(db_path)
+        # A repository always has an active, default-deny policy. A caller's
+        # rights flag is never sufficient to authorize a SQLite write.
+        from backend.app.sources.registry import get_v2_public_register
+        self.register = register or get_v2_public_register()
+        self.register_provider = register_provider
+
+    def current_register(self) -> SourceRightsRegister:
+        return self.register_provider() if self.register_provider is not None else self.register
 
     def _connect(self) -> sqlite3.Connection:
         return connect(self.db_path)
@@ -262,8 +276,19 @@ class ResearchRepository:
         finally:
             conn.close()
 
-    def save_evidence(self, record: EvidenceRecord) -> None:
-        """Persist an admitted or quarantined evidence record."""
+    def save_evidence(
+        self,
+        record: EvidenceRecord,
+        *,
+        register: SourceRightsRegister | None = None,
+    ) -> None:
+        """Persist an admitted or quarantined evidence record when storage rights allow."""
+        permitted_excerpt = record.permitted_excerpt
+        active_register = self.current_register() if self.register_provider is not None else (register or self.register)
+        active_register.require_storage_within_ttl(record.source_id)
+        if not active_register.is_operation_permitted(record.source_id, "excerpts"):
+            permitted_excerpt = None
+
         conn = self._connect()
         try:
             with transaction(conn):
@@ -283,7 +308,7 @@ class ResearchRepository:
                         record.company_id,
                         record.canonical_locator,
                         record.passage_locator,
-                        record.permitted_excerpt,
+                        permitted_excerpt,
                         record.origin_cluster,
                         record.content_hash,
                         record.observed_at.astimezone(timezone.utc).isoformat(),
@@ -303,11 +328,21 @@ class ResearchRepository:
         self,
         claim: ClaimRecord,
         evidence_ids: list[str] | None = None,
+        source_ids: list[str] | None = None,
     ) -> None:
-        """Persist a typed claim and optional claim-evidence links."""
+        """Persist a typed claim only while its backing sources permit storage."""
         conn = self._connect()
         try:
             with transaction(conn):
+                if not (evidence_ids or source_ids):
+                    raise RecordsError("Claim source lineage is required")
+                for sid in source_ids or []:
+                    self.current_register().require_operations_permitted(sid, ("storage", "derived_output"))
+                for ev_id in evidence_ids or []:
+                    backing = conn.execute("SELECT source_id FROM evidence WHERE evidence_id = ?", (ev_id,)).fetchone()
+                    if backing is None:
+                        raise RecordsError(f"Missing backing evidence for claim '{claim.claim_id}'")
+                    self.current_register().require_operations_permitted(backing["source_id"], ("storage", "derived_output"))
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO claims (
@@ -530,6 +565,58 @@ class ResearchRepository:
         try:
             with transaction(conn):
                 run_row = self._require_run_row(conn, run_id, session_id)
+                source_ids: set[str] = (
+                    {"fictional_fixture"} if run_row["data_mode"] == "fixture" else {"nse_mcp_bhavcopy"}
+                )
+                if manifest:
+                    for raw_sid in manifest.get("source_ids") or []:
+                        if raw_sid:
+                            source_ids.add(str(raw_sid))
+                claim_ids_for_sources = {
+                    str(entry["claim_id"]) for entry in (run_claims or []) if entry.get("claim_id")
+                }
+                claim_ids_for_sources.update(
+                    str(r[0])
+                    for r in conn.execute("SELECT claim_id FROM run_claims WHERE run_id = ?;", (run_id,)).fetchall()
+                )
+                if claim_ids_for_sources:
+                    c_ph = ",".join("?" for _ in claim_ids_for_sources)
+                    source_ids.update(
+                        str(row[0])
+                        for row in conn.execute(
+                            f"SELECT DISTINCT e.source_id FROM claim_evidence ce "
+                            f"JOIN evidence e ON e.evidence_id = ce.evidence_id "
+                            f"WHERE ce.claim_id IN ({c_ph});",
+                            tuple(sorted(claim_ids_for_sources)),
+                        ).fetchall()
+                    )
+                if portfolio is not None:
+                    price_ids = [pos.price_evidence_id for pos in portfolio.positions if pos.price_evidence_id]
+                    if price_ids:
+                        p_ph = ",".join("?" for _ in price_ids)
+                        source_ids.update(
+                            str(row[0])
+                            for row in conn.execute(
+                                f"SELECT DISTINCT source_id FROM prices WHERE price_id IN ({p_ph});",
+                                tuple(price_ids),
+                            ).fetchall()
+                        )
+                enforce_rights = terminal_status != "failed" or any(
+                    (arguments, thesis, forecasts, portfolio, run_claims, shock)
+                )
+                active_register = self.current_register()
+                for sid in sorted(source_ids):
+                    if enforce_rights:
+                        operations: tuple[OperationName, ...] = (
+                            ("derived_output", "display")
+                            if sid == "nse_mcp_bhavcopy"
+                            else ("storage", "derived_output", "display")
+                        )
+                        active_register.require_operations_permitted(sid, operations)
+                    conn.execute(
+                        "INSERT OR IGNORE INTO run_sources(run_id, source_id) VALUES(?, ?);",
+                        (run_id, sid),
+                    )
                 if run_row["status"] in TERMINAL_RUN_STATUSES:
                     raise ImmutabilityError(
                         f"Run '{run_id}' is already finalized (status={run_row['status']})"
@@ -976,6 +1063,10 @@ class ResearchRepository:
                     "SELECT claim_id, admission_status, reason FROM run_claims WHERE run_id = ? ORDER BY claim_id ASC;",
                     (run_id,),
                 ).fetchall()
+                source_rows = conn.execute(
+                    "SELECT source_id FROM run_sources WHERE run_id = ? ORDER BY source_id ASC;",
+                    (run_id,),
+                ).fetchall()
                 stage_rows = conn.execute(
                     "SELECT * FROM stage_events WHERE run_id = ? ORDER BY sequence ASC;",
                     (run_id,),
@@ -1058,6 +1149,7 @@ class ResearchRepository:
             "run": run,
             "manifest": manifest,
             "usage": usage,
+            "source_ids": [str(r["source_id"]) for r in source_rows],
             "run_claims": [dict(r) for r in claim_rows],
             "stage_events": stage_events,
             "arguments": arguments,
@@ -1066,3 +1158,310 @@ class ResearchRepository:
             "portfolio": portfolio,
             "shock": shock,
         }
+
+    def enforce_run_rights(
+        self,
+        run_id: str,
+        *,
+        session_id: str,
+        operations: tuple[OperationName, ...],
+        register: SourceRightsRegister | None = None,
+        check_derived: bool = True,
+    ) -> tuple[dict[str, Any], set[str]]:
+        """Purge expired/revoked items, load session-owned run bundle, and enforce source rights.
+
+        Fails closed when durable ``run_sources`` lineage is absent for a completed/partial run
+        or when any backing source lacks all required operations.
+        """
+        active_register = register or self.current_register()
+        self.purge_expired_or_revoked_evidence(active_register)
+        bundle = self.get_run_bundle(run_id, session_id=session_id)
+        run = bundle["run"]
+        durable_sources = set(bundle.get("source_ids") or ())
+        if run.status in ("completed", "partial") and not durable_sources:
+            raise MissingSourceLineageError(f"Source lineage unavailable for run '{run_id}'.")
+
+        source_ids = set(durable_sources)
+        manifest = bundle.get("manifest") or {}
+        evidence_ids = [
+            str(d["evidence_id"])
+            for d in manifest.get("evidence_decisions", [])
+            if isinstance(d, dict) and d.get("evidence_id")
+        ]
+        claim_ids = [
+            str(c["claim_id"])
+            for c in bundle.get("run_claims", [])
+            if isinstance(c, dict) and c.get("claim_id")
+        ]
+        conn = self._connect()
+        try:
+            if evidence_ids:
+                ev_ph = ",".join("?" for _ in evidence_ids)
+                for r in conn.execute(
+                    f"SELECT DISTINCT source_id FROM evidence WHERE evidence_id IN ({ev_ph});",
+                    tuple(evidence_ids),
+                ).fetchall():
+                    source_ids.add(str(r["source_id"]))
+            if claim_ids:
+                c_ph = ",".join("?" for _ in claim_ids)
+                for r in conn.execute(
+                    f"SELECT DISTINCT e.source_id FROM claim_evidence ce "
+                    f"JOIN evidence e ON e.evidence_id = ce.evidence_id WHERE ce.claim_id IN ({c_ph});",
+                    tuple(claim_ids),
+                ).fetchall():
+                    source_ids.add(str(r["source_id"]))
+        finally:
+            conn.close()
+
+        if run.data_mode == "fixture":
+            source_ids.add("fictional_fixture")
+        else:
+            source_ids.add("nse_mcp_bhavcopy")
+            data_avail = manifest.get("data_availability") or {}
+            if isinstance(data_avail.get("sec_edgar"), dict) and data_avail["sec_edgar"].get("status") == "available":
+                source_ids.add("sec_edgar")
+            if manifest.get("rbi_assessment"):
+                source_ids.add("rbi_official")
+
+        has_derived = bool(
+            bundle.get("forecasts")
+            or bundle.get("portfolio")
+            or bundle.get("arguments")
+            or bundle.get("thesis")
+            or bundle.get("run_claims")
+        )
+        required_ops = set(operations)
+        if check_derived and has_derived:
+            required_ops.add("derived_output")
+
+        for sid in sorted(source_ids):
+            for op in operations:
+                active_register.require_operation_permitted(sid, op)
+            if "derived_output" in required_ops and "derived_output" not in operations:
+                active_register.require_operation_permitted(sid, "derived_output")
+
+        return bundle, source_ids
+
+    def purge_expired_or_revoked_evidence(
+        self,
+        register: SourceRightsRegister,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Targeted retention deletion for expired/revoked evidence, prices, and dependent runs.
+
+        Uses durable ``run_sources`` lineage and claim/position references to delete only
+        affected runs and orphaned claims while preserving unrelated runs.
+        Deletion executes unconditionally regardless of 'deletion' permission state.
+        """
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        conn = self._connect()
+        try:
+            with transaction(conn):
+                ev_rows = conn.execute(
+                    "SELECT evidence_id, source_id, retrieved_at FROM evidence;"
+                ).fetchall()
+                ev_ids_to_delete: list[str] = []
+                affected_sources: set[str] = set()
+                for row in ev_rows:
+                    sid = str(row["source_id"])
+                    entry = register.get(sid)
+                    should_delete = (
+                        entry is None
+                        or entry.excluded
+                        or not register.is_operation_permitted(sid, "storage")
+                        or entry.storage_ttl_seconds == 0
+                    )
+                    if not should_delete and entry is not None and entry.storage_ttl_seconds is not None:
+                        try:
+                            retrieved = datetime.fromisoformat(str(row["retrieved_at"])).astimezone(timezone.utc)
+                            if retrieved + timedelta(seconds=entry.storage_ttl_seconds) <= ref_now:
+                                should_delete = True
+                        except ValueError:
+                            should_delete = True
+                    if should_delete:
+                        ev_ids_to_delete.append(str(row["evidence_id"]))
+                        affected_sources.add(sid)
+
+                price_rows = conn.execute(
+                    "SELECT price_id, source_id, retrieved_at FROM prices;"
+                ).fetchall()
+                price_ids_to_delete: list[str] = []
+                for row in price_rows:
+                    sid = str(row["source_id"])
+                    entry = register.get(sid)
+                    should_delete = (
+                        entry is None
+                        or entry.excluded
+                        or not register.is_operation_permitted(sid, "storage")
+                        or entry.storage_ttl_seconds == 0
+                    )
+                    if not should_delete and entry is not None and entry.storage_ttl_seconds is not None:
+                        try:
+                            retrieved = datetime.fromisoformat(str(row["retrieved_at"])).astimezone(timezone.utc)
+                            if retrieved + timedelta(seconds=entry.storage_ttl_seconds) <= ref_now:
+                                should_delete = True
+                        except ValueError:
+                            should_delete = True
+                    if should_delete:
+                        price_ids_to_delete.append(str(row["price_id"]))
+                        affected_sources.add(sid)
+
+                for row in conn.execute("SELECT DISTINCT source_id FROM run_sources;").fetchall():
+                    sid = str(row["source_id"])
+                    if sid == "nse_mcp_bhavcopy":
+                        continue
+                    entry = register.get(sid)
+                    if (
+                        entry is None
+                        or entry.excluded
+                        or not register.is_operation_permitted(sid, "storage")
+                        or entry.storage_ttl_seconds == 0
+                    ):
+                        affected_sources.add(sid)
+
+                affected_run_ids: set[str] = set()
+                if affected_sources:
+                    s_ph = ",".join("?" for _ in affected_sources)
+                    for row in conn.execute(
+                        f"SELECT DISTINCT run_id FROM run_sources WHERE source_id IN ({s_ph});",
+                        tuple(sorted(affected_sources)),
+                    ).fetchall():
+                        affected_run_ids.add(str(row["run_id"]))
+
+                if ev_ids_to_delete:
+                    ev_ph = ",".join("?" for _ in ev_ids_to_delete)
+                    for row in conn.execute(
+                        f"SELECT DISTINCT rc.run_id FROM run_claims rc "
+                        f"JOIN claim_evidence ce ON ce.claim_id = rc.claim_id "
+                        f"WHERE ce.evidence_id IN ({ev_ph});",
+                        tuple(ev_ids_to_delete),
+                    ).fetchall():
+                        affected_run_ids.add(str(row["run_id"]))
+
+                if price_ids_to_delete:
+                    pr_ph = ",".join("?" for _ in price_ids_to_delete)
+                    for row in conn.execute(
+                        f"SELECT DISTINCT p.run_id FROM portfolios p "
+                        f"JOIN positions pos ON pos.portfolio_id = p.portfolio_id "
+                        f"WHERE pos.price_evidence_id IN ({pr_ph});",
+                        tuple(price_ids_to_delete),
+                    ).fetchall():
+                        affected_run_ids.add(str(row["run_id"]))
+                    for row in conn.execute(
+                        f"SELECT DISTINCT originating_run_id FROM paper_trades WHERE price_evidence_id IN ({pr_ph});",
+                        tuple(price_ids_to_delete),
+                    ).fetchall():
+                        affected_run_ids.add(str(row["originating_run_id"]))
+
+                # Expand to descendant child runs so no orphan child references remain.
+                frontier = set(affected_run_ids)
+                while frontier:
+                    r_ph = ",".join("?" for _ in frontier)
+                    children = {
+                        str(row["run_id"])
+                        for row in conn.execute(
+                            f"SELECT run_id FROM runs WHERE parent_id IN ({r_ph});",
+                            tuple(sorted(frontier)),
+                        ).fetchall()
+                    }
+                    new_children = children - affected_run_ids
+                    affected_run_ids.update(new_children)
+                    frontier = new_children
+
+                candidate_claim_ids: set[str] = set()
+                if affected_run_ids:
+                    r_ph = ",".join("?" for _ in affected_run_ids)
+                    for row in conn.execute(
+                        f"SELECT DISTINCT claim_id FROM run_claims WHERE run_id IN ({r_ph});",
+                        tuple(sorted(affected_run_ids)),
+                    ).fetchall():
+                        candidate_claim_ids.add(str(row["claim_id"]))
+
+                if ev_ids_to_delete:
+                    ev_ph = ",".join("?" for _ in ev_ids_to_delete)
+                    for row in conn.execute(
+                        f"SELECT DISTINCT claim_id FROM claim_evidence WHERE evidence_id IN ({ev_ph});",
+                        tuple(ev_ids_to_delete),
+                    ).fetchall():
+                        candidate_claim_ids.add(str(row["claim_id"]))
+
+                deleted_runs = 0
+                if affected_run_ids:
+                    r_tuple = tuple(sorted(affected_run_ids))
+                    r_ph = ",".join("?" for _ in r_tuple)
+                    conn.execute(
+                        f"DELETE FROM shocks WHERE parent_run_id IN ({r_ph}) OR child_run_id IN ({r_ph});",
+                        r_tuple + r_tuple,
+                    )
+                    conn.execute(f"DELETE FROM replay_inputs WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(
+                        f"DELETE FROM resolutions WHERE forecast_id IN "
+                        f"(SELECT forecast_id FROM forecasts WHERE run_id IN ({r_ph}));",
+                        r_tuple,
+                    )
+                    conn.execute(
+                        f"DELETE FROM positions WHERE portfolio_id IN "
+                        f"(SELECT portfolio_id FROM portfolios WHERE run_id IN ({r_ph}));",
+                        r_tuple,
+                    )
+                    conn.execute(f"DELETE FROM paper_trades WHERE originating_run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM portfolios WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM forecasts WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM theses WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM arguments WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM run_claims WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM run_sources WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM stage_events WHERE run_id IN ({r_ph});", r_tuple)
+                    conn.execute(f"DELETE FROM budget_ledger WHERE run_id IN ({r_ph});", r_tuple)
+                    cur_runs = conn.execute(f"DELETE FROM runs WHERE run_id IN ({r_ph});", r_tuple)
+                    deleted_runs = int(cur_runs.rowcount)
+
+                deleted_evidence = 0
+                deleted_links = 0
+                if ev_ids_to_delete:
+                    ev_tuple = tuple(ev_ids_to_delete)
+                    ev_ph = ",".join("?" for _ in ev_tuple)
+                    conn.execute(
+                        f"UPDATE companies SET sector_evidence_id = NULL WHERE sector_evidence_id IN ({ev_ph});",
+                        ev_tuple,
+                    )
+                    cur_links = conn.execute(
+                        f"DELETE FROM claim_evidence WHERE evidence_id IN ({ev_ph});",
+                        ev_tuple,
+                    )
+                    deleted_links = int(cur_links.rowcount)
+                    cur_ev = conn.execute(
+                        f"DELETE FROM evidence WHERE evidence_id IN ({ev_ph});",
+                        ev_tuple,
+                    )
+                    deleted_evidence = int(cur_ev.rowcount)
+
+                if candidate_claim_ids:
+                    c_tuple = tuple(sorted(candidate_claim_ids))
+                    c_ph = ",".join("?" for _ in c_tuple)
+                    conn.execute(
+                        f"DELETE FROM claims WHERE claim_id IN ({c_ph}) "
+                        f"AND claim_id NOT IN (SELECT claim_id FROM run_claims) "
+                        f"AND claim_id NOT IN (SELECT claim_id FROM claim_evidence);",
+                        c_tuple,
+                    )
+
+                deleted_prices = 0
+                if price_ids_to_delete:
+                    pr_tuple = tuple(price_ids_to_delete)
+                    pr_ph = ",".join("?" for _ in pr_tuple)
+                    cur_pr = conn.execute(
+                        f"DELETE FROM prices WHERE price_id IN ({pr_ph});",
+                        pr_tuple,
+                    )
+                    deleted_prices = int(cur_pr.rowcount)
+
+            return {
+                "deleted_evidence": deleted_evidence,
+                "deleted_claim_links": deleted_links,
+                "deleted_prices": deleted_prices,
+                "deleted_runs": deleted_runs,
+            }
+        finally:
+            conn.close()

@@ -21,6 +21,7 @@ from backend.app.orchestration.budget import ApplicationBudgetGate
 from backend.app.orchestration.worker import BoundedRunWorker, recover_unfinished_runs
 from backend.app.records.db import connect, run_migrations
 from backend.app.records.repository import ResearchRepository
+from backend.app.sources.registry import SourceRightsRegister, get_v2_public_register
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _DEFAULT_FIXTURES_DIR = _REPO_ROOT / "fixtures"
@@ -37,6 +38,7 @@ def create_app(
     frontend_dir: Path | None = None,
     adapter_override: ModelAdapter | None = None,
     budget_gate: ApplicationBudgetGate | None = None,
+    register: SourceRightsRegister | None = None,
 ) -> FastAPI:
     """Construct and configure the FastAPI application with bounded worker and DB."""
     resolved_settings = settings or get_settings()
@@ -44,11 +46,15 @@ def create_app(
     resolved_fixtures = fixtures_dir or _DEFAULT_FIXTURES_DIR
     resolved_migrations = migrations_dir or _DEFAULT_MIGRATIONS_DIR
     resolved_frontend = frontend_dir or _DEFAULT_FRONTEND_DIR
+    resolved_register = register or get_v2_public_register()
+    strict_public_policy = register is None
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         run_migrations(resolved_db, resolved_migrations)
         recover_unfinished_runs(resolved_db)
+        active_reg = getattr(application.state, "register", resolved_register)
+        repo.purge_expired_or_revoked_evidence(active_reg)
         application.state.worker.start()
         try:
             yield
@@ -61,7 +67,8 @@ def create_app(
         lifespan=lifespan,
     )
 
-    repo = ResearchRepository(resolved_db)
+    repo = ResearchRepository(resolved_db, register=resolved_register,
+                              register_provider=lambda: application.state.register)
     secret = resolved_settings.session_secret.get_secret_value().strip() or secrets.token_hex(32)
 
     def _lookup_session_by_token_hash(token_hash: str) -> dict[str, str] | None:
@@ -82,10 +89,14 @@ def create_app(
     application.state.budget_gate = budget_gate or ApplicationBudgetGate()
     application.state.rate_limiter = SessionRateLimiter(max_per_minute=5)
     application.state.adapter_override = adapter_override
+    application.state.register = resolved_register
+    application.state.strict_public_policy = strict_public_policy
     application.state.worker = BoundedRunWorker(
         db_path=resolved_db,
         settings=resolved_settings,
         fixtures_dir=resolved_fixtures,
+        register=resolved_register,
+        register_provider=lambda: getattr(application.state, "register", resolved_register),
     )
 
     @application.exception_handler(RequestValidationError)

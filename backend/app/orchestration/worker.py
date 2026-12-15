@@ -8,7 +8,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from backend.app.agents.adapter import ModelAdapter
 from backend.app.config import Settings
@@ -81,12 +81,14 @@ class BoundedRunWorker:
         settings: Settings,
         fixtures_dir: Path,
         register: SourceRightsRegister | None = None,
+        register_provider: Callable[[], SourceRightsRegister] | None = None,
         max_pending: int = MAX_PENDING_RUNS,
     ) -> None:
         self.db_path = db_path
         self.settings = settings
         self.fixtures_dir = fixtures_dir
         self.register = register
+        self._register_provider = register_provider
         self._queue: queue.Queue[QueuedJob | None] = queue.Queue(maxsize=max_pending)
         self._lock = threading.Lock()
         self._active_run_id: str | None = None
@@ -141,7 +143,13 @@ class BoundedRunWorker:
             with self._lock:
                 self._active_run_id = item.run_id
             try:
-                repo = ResearchRepository(self.db_path)
+                active_register = (
+                    self._register_provider()
+                    if self._register_provider is not None
+                    else self.register
+                )
+                repo = ResearchRepository(self.db_path, register=active_register,
+                                          register_provider=self._register_provider)
                 execute_research_run(
                     repo=repo,
                     run_id=item.run_id,
@@ -152,7 +160,7 @@ class BoundedRunWorker:
                     model_mode=item.model_mode,
                     settings=self.settings,
                     fixtures_dir=self.fixtures_dir,
-                    register=self.register,
+                    register=active_register,
                     adapter_override=item.adapter_override,
                     real_providers=item.real_providers,
                     deterministic_only=item.deterministic_only,

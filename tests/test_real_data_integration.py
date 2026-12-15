@@ -267,7 +267,10 @@ def _build_test_client(
         demo_passcode="test-passcode",
         session_secret="test-secret-key-0123456789",
     )
-    app = create_app(settings=settings, db_path=db_path)
+    # Legacy integration tests explicitly opt into their synthetic V1 source policy.
+    # Production construction without this override uses the strict V2 register.
+    from backend.app.sources.registry import get_default_register
+    app = create_app(settings=settings, db_path=db_path, register=get_default_register())
     if providers is not None:
         app.state.real_providers = providers
     if adapter_override is not None:

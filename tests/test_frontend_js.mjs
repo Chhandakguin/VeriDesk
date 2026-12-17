@@ -1106,8 +1106,10 @@ test('M2-6: EDGAR Filings Explorer, Execution-Mode Badges, Calibration & Capabil
       },
     },
   });
-  assert.match(globalThis.document.getElementById('cal-synthetic-badge').textContent, /SYNTHETIC FIXTURE — Educational Research Only/);
-  assert.equal(globalThis.document.getElementById('bt-start-nav').textContent, '₹1,00,000.00');
+  assert.match(globalThis.document.getElementById('cal-synthetic-badge').textContent, /SYNTHETIC FIXTURE — Educational Practice Data Only/);
+  const btStartNav = globalThis.document.getElementById('bt-start-nav').textContent;
+  assert.match(btStartNav, /₹1 lakh/);
+  assert.match(btStartNav, /₹1,00,000\.00/);
   assert.equal(globalThis.document.getElementById('cal-bins-tbody').children.length, 1);
 
   renderReadinessCapabilities({
@@ -1146,7 +1148,7 @@ test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric
   assert.match(notice.textContent, /मशीनी अनुवाद/);
   assert.match(notice.textContent, /ICICIBANK, HDFCBANK, FICT_\*/);
   assert.equal(langSelect.value, 'hi');
-  assert.notEqual(heading.textContent, 'Claim-First Verifier');
+  assert.notEqual(heading.textContent, 'Check a market tip');
   // Numeric invariance: digits, tickers, dates unchanged
   assert.match(t('filings.title', {}, 'hi'), /FY2026/);
   assert.match(t('journey3.desc', {}, 'hi'), /100,000 INR/);
@@ -1164,4 +1166,62 @@ test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric
   assert.equal(getLanguage(), 'en');
   assert.equal(notice.hidden, true);
   assert.doesNotMatch(globalThis.window.location.href, /lang=/);
+});
+
+test('M7 beginner UX: lakh/crore formatting, natural frequency, grouped company search & toggletips', async () => {
+  const h = createDomHarness();
+  h.register('company-select', 'select');
+  const {
+    createTermTip,
+    filterCompanySelect,
+    formatIndianCurrencyCompact,
+    formatNaturalFrequency,
+  } = await import('../frontend/js/ux.js');
+  const { renderCompanies } = await import('../frontend/js/render.js');
+
+  // Indian lakh / crore formatting
+  assert.equal(formatIndianCurrencyCompact(1952184591000).compact, '₹1.95 lakh crore');
+  assert.equal(formatIndianCurrencyCompact(100000).compact, '₹1 lakh');
+  assert.match(formatIndianCurrencyCompact(100000).combined, /₹1,00,000\.00/);
+
+  // Natural frequency phrasing
+  assert.equal(formatNaturalFrequency(0.615, 8, 13), 'About 6 out of 10 times (61.5%) · 8 of 13 past periods');
+  assert.equal(formatNaturalFrequency(null), 'Not enough data yet');
+
+  // Grouped company selection + search filter
+  renderCompanies({
+    sessionAuthenticated: true,
+    uiState: 'idle',
+    selectedCompanyId: '',
+    companies: [
+      { company_id: 'ICICIBANK', ticker: 'ICICIBANK', name: 'ICICI Bank' },
+      { company_id: 'FICT_IND_01', ticker: 'FICT_IND_01', name: 'Vanguard Synthetic', is_synthetic: true },
+    ],
+  });
+  const sel = globalThis.document.getElementById('company-select');
+  const groups = sel.children.filter((c) => c.tagName === 'OPTGROUP');
+  assert.equal(groups.length, 2);
+  assert.match(groups[0].label, /Real companies/);
+  assert.match(groups[1].label, /Practice companies/);
+
+  const searchStatus = h.register('company-search-status', 'p');
+  filterCompanySelect(sel, 'ICICI', searchStatus);
+  assert.equal(groups[0].hidden, false);
+  assert.equal(groups[1].hidden, true);
+  assert.match(searchStatus.textContent, /1 company matching/);
+
+  filterCompanySelect(sel, '', searchStatus);
+  assert.equal(groups[0].hidden, false);
+  assert.equal(groups[1].hidden, false);
+
+  // Accessible toggletip widget
+  const tipWrap = createTermTip('edgar');
+  const btn = tipWrap.children[0];
+  const pop = tipWrap.children[1];
+  assert.equal(btn.getAttribute('aria-label'), 'Explain EDGAR');
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.equal(pop.hidden, true);
+  await btn.dispatchEvent('click', { stopPropagation: () => {} });
+  assert.equal(pop.hidden, false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
 });

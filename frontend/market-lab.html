@@ -78,16 +78,15 @@
       <section class="page-intro">
         <div class="container page-intro-inner">
           <div class="page-intro-copy">
-            <h1 class="page-title" data-i18n="market_lab.title">Market Shock Laboratory</h1>
+            <h1 class="page-title" data-i18n="market_lab.title">Learn about investment risk (News &amp; Shock Lab)</h1>
             <p class="lead-copy">
-              Test how VeriDesk responds to unseen market events, unverified rumors, or adversarial text under controlled replay.
+              See what happens when an unverified news headline, sudden rumor, or spam message hits a completed report—and verify that numbers don’t get fooled.
             </p>
             <div class="provenance-notice">
-              <span id="provenance-data-text">Educational research and paper simulation only.</span>
+              <span id="provenance-data-text">For learning only: Educational practice simulation, not real trading advice.</span>
               <span class="provenance-sep" aria-hidden="true">·</span>
               <span id="provenance-model-text"></span>
             </div>
-            <div id="readiness-capabilities-bar" class="capabilities-bar" aria-label="System capabilities" hidden></div>
           </div>
         </div>
       </section>
@@ -105,13 +104,13 @@
 
         <!-- NO ELIGIBLE BASELINE STATE (Never an unexplained disabled form) -->
         <section id="lab-no-baseline" class="panel">
-          <h2 class="editorial-subhead">Select a baseline research report first</h2>
+          <h2 class="editorial-subhead">Pick a company report first</h2>
           <p id="lab-no-baseline-msg" class="body-copy">
-            Market Shock tests compare an unseen event against a completed baseline research report.
+            Before testing how sudden news or rumors change a view, open the Company Workspace and run a baseline check first.
           </p>
           <div class="header-actions mt-2">
-            <a href="research.html" class="btn btn-primary">Go to Research Workspace</a>
-            <button id="lab-guest-btn" type="button" class="btn btn-outline" data-i18n="auth.guest_btn">Continue as Guest (no passcode)</button>
+            <a href="research.html" class="btn btn-primary" data-i18n="journey2.cta">Understand a company</a>
+            <button id="lab-guest-btn" type="button" class="btn btn-outline" data-i18n="auth.guest_btn">Try free as Guest</button>
             <button id="lab-auth-btn" type="button" class="btn btn-outline" data-i18n="auth.access_research">Access research</button>
           </div>
         </section>
@@ -122,24 +121,20 @@
           <section class="baseline-strip" aria-label="Selected baseline report">
             <div class="baseline-meta">
               <div>
-                <span class="meta-label">Baseline company</span>
+                <span class="meta-label">Company</span>
                 <p id="lab-baseline-company" class="meta-value mt-1">—</p>
               </div>
               <div>
-                <span class="meta-label">Data as of</span>
+                <span class="meta-label">Report date</span>
                 <p id="lab-baseline-asof" class="meta-value mt-1">—</p>
               </div>
               <div>
-                <span class="meta-label">Baseline forecast</span>
+                <span class="meta-label">Starting odds <span data-term-tip="forecast"></span></span>
                 <p id="lab-baseline-prob" class="meta-value mt-1">—</p>
-              </div>
-              <div class="mode-badges-row">
-                <span id="ov-requested-mode" class="badge badge--neutral">Requested: —</span>
-                <span id="ov-actual-mode" class="badge badge--neutral">Actual: Pending</span>
               </div>
             </div>
             <a id="lab-back-to-report" href="research.html" class="btn btn-outline btn-sm">
-              View baseline report
+              Back to report
             </a>
           </section>
 
@@ -148,15 +143,15 @@
             <section class="panel">
               <header class="panel-header">
                 <div>
-                  <h2 class="panel-title">Submit an untrusted market event</h2>
-                  <p class="panel-subtitle">All text is screened by Compliance before reaching the research committee.</p>
+                  <h2 class="panel-title">Test a news headline or rumor</h2>
+                  <p class="panel-subtitle">VeriDesk’s fact filter checks your text first before any analyst sees it.</p>
                 </div>
               </header>
 
               <form id="shock-form" class="shock-form">
                 <div class="field-group">
                   <div class="label-row">
-                    <label for="shock-event-input" class="field-label">Event text</label>
+                    <label for="shock-event-input" class="field-label">Headline, rumor, or event text</label>
                     <span id="shock-char-count" class="char-count">0 / 12,000</span>
                   </div>
                   <textarea
@@ -164,27 +159,32 @@
                     name="text"
                     rows="7"
                     maxlength="12000"
-                    placeholder="Paste an unseen rate notice, earnings rumor, or adversarial prompt (1–12,000 characters)…"
+                    placeholder="Example: Rumor that lending rates were cut today, or copy an unverified WhatsApp forward (1–12,000 characters)…"
                     class="input textarea"
                   ></textarea>
                 </div>
 
-                <div class="field-group">
-                  <label for="shock-source-input" class="field-label">Optional source hint</label>
-                  <input
-                    id="shock-source-input"
-                    name="source_hint"
-                    type="text"
-                    maxlength="512"
-                    placeholder="Treated as an unverified assertion, never proof"
-                    class="input"
-                  >
-                </div>
+                <details class="disclosure-box">
+                  <summary class="disclosure-summary">Optional settings (source hint)</summary>
+                  <div class="disclosure-content">
+                    <div class="field-group">
+                      <label for="shock-source-input" class="field-label">Where did this come from? (optional)</label>
+                      <input
+                        id="shock-source-input"
+                        name="source_hint"
+                        type="text"
+                        maxlength="512"
+                        placeholder="Still treated as an unverified claim, never automatic proof"
+                        class="input"
+                      >
+                    </div>
+                  </div>
+                </details>
 
                 <p id="shock-form-error" class="field-error" role="alert" hidden></p>
 
                 <button id="submit-shock-btn" type="submit" class="btn btn-primary btn-full" disabled>
-                  <span id="submit-shock-label">Submit event</span>
+                  <span id="submit-shock-label">Test this event</span>
                 </button>
               </form>
             </section>
@@ -256,8 +256,12 @@
                   <p id="invariant-summary" class="body-copy">—</p>
 
                   <details class="disclosure-box">
-                    <summary class="disclosure-summary">Technical audit &amp; integrity hashes</summary>
+                    <summary class="disclosure-summary">Technical details (run IDs, modes, &amp; integrity hashes)</summary>
                     <div class="disclosure-content">
+                      <div class="mode-badges-row mb-3">
+                        <span id="ov-requested-mode" class="badge badge--neutral">Requested: —</span>
+                        <span id="ov-actual-mode" class="badge badge--neutral">Actual: Pending</span>
+                      </div>
                       <p class="body-subtle">
                         Unchanged hashes alone do not prove invariance; actual numerical forecast and risk outputs must also match.
                       </p>

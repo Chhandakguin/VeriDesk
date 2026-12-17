@@ -18,6 +18,7 @@ import {
 import { onLanguageChange } from './i18n.js';
 import { renderClaimVerifier, renderReadinessCapabilities } from './render.js';
 import { classifyUiRequestState, createInitialState } from './state.js';
+import { bindCompanySearch, hydrateTermTips } from './ux.js';
 
 const state = createInitialState();
 let inFlightCtrl = null;
@@ -62,11 +63,14 @@ function renderHome() {
   renderReadinessCapabilities(state);
   renderClaimVerifier(state, {
     onSelectClaimReplay: (verificationId) => {
+      const adv = document.getElementById('claim-advanced-options');
       const modeSel = document.getElementById('claim-mode-select');
       const replayInput = document.getElementById('claim-replay-id');
+      if (adv) adv.open = true;
       if (modeSel) modeSel.value = 'replay';
       if (replayInput) replayInput.value = verificationId;
       syncModeOptions();
+      replayInput?.focus?.();
     },
   });
 }
@@ -226,6 +230,12 @@ function bindHomeEvents() {
   });
   syncModeOptions();
 
+  bindCompanySearch(
+    document.getElementById('claim-company-search-input'),
+    document.getElementById('claim-company-select'),
+    document.getElementById('claim-company-search-status'),
+  );
+
   document.getElementById('claim-mode-select')?.addEventListener('change', syncModeOptions);
 
   document.getElementById('claim-text-input')?.addEventListener('input', (e) => {
@@ -266,7 +276,10 @@ function bindHomeEvents() {
     });
   });
 
-  onLanguageChange(() => renderHome());
+  onLanguageChange(() => {
+    hydrateTermTips(document);
+    renderHome();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {

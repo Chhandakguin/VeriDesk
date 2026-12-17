@@ -781,3 +781,125 @@ dialog::backdrop {
 .status-dot--ok { background: var(--pure-white); }
 .status-dot--warn { background: var(--status-warn-text); }
 .status-dot--danger { background: var(--status-danger-text); }
+
+/* ── Beginner UX Helpers: Accessible Toggletips & Searchable Company Groups ── */
+
+.term-tip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: baseline;
+}
+
+.term-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--outline);
+  background: var(--surface-container-high);
+  color: var(--pure-white);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out),
+              background-color var(--duration-fast) var(--ease-out);
+}
+
+.term-tip-btn:hover,
+.term-tip-btn[aria-expanded="true"] {
+  border-color: var(--lime-green);
+  color: var(--midnight-black);
+  background: var(--lime-green);
+}
+
+.term-tip-btn:focus-visible {
+  outline: 2px solid var(--lime-green);
+  outline-offset: 2px;
+}
+
+.term-tip-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 65;
+  width: min(296px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: var(--radius-default);
+  background: var(--surface-elevated);
+  border: 1px solid var(--outline);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: var(--on-surface);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.5;
+  text-transform: none;
+  letter-spacing: normal;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.term-tip-popover--align-right {
+  left: auto;
+  right: 0;
+}
+
+.term-tip-popover[hidden] {
+  display: none !important;
+}
+
+.term-tip-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--pure-white);
+}
+
+.term-tip-body {
+  color: var(--on-surface-variant);
+}
+
+.company-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.company-search-input {
+  min-height: 36px;
+  font-size: var(--text-xs);
+}
+
+.company-search-status {
+  margin: 0;
+  font-size: 11px;
+  color: var(--on-surface-variant);
+}
+
+.badge--real {
+  background: rgba(198, 244, 50, 0.14);
+  border: 1px solid rgba(198, 244, 50, 0.45);
+  color: var(--lime-green);
+}
+
+.badge--practice {
+  background: var(--surface-container-high);
+  border: 1px solid var(--outline);
+  color: var(--on-surface-variant);
+}
+
+.analyst-role-guide {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--on-surface-variant);
+}

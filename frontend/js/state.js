@@ -7,14 +7,14 @@
  */
 
 export const PROGRESS_STEPS = [
-  { key: 'preparing', label: 'Preparing research' },
-  { key: 'verifying', label: 'Verifying evidence' },
-  { key: 'statistics', label: 'Calculating statistics' },
-  { key: 'analyzing', label: 'Independent analysis' },
-  { key: 'challenging', label: 'Cross-examination' },
-  { key: 'adjudicating', label: 'Research assessment' },
-  { key: 'risk', label: 'Risk evaluation' },
-  { key: 'finalizing', label: 'Finalizing report' },
+  { key: 'preparing', label: 'Loading facts & company' },
+  { key: 'verifying', label: 'Checking official sources' },
+  { key: 'statistics', label: 'Reviewing past track record' },
+  { key: 'analyzing', label: '3 analysts reviewing' },
+  { key: 'challenging', label: 'Analysts checking each other' },
+  { key: 'adjudicating', label: 'Writing clear summary' },
+  { key: 'risk', label: 'Checking risk safety limits' },
+  { key: 'finalizing', label: 'Finishing report' },
 ];
 
 /**

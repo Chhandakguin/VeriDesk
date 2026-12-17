@@ -30,6 +30,12 @@ import {
   mapBackendStageToIndex,
 } from './state.js';
 import { t } from './i18n.js';
+import {
+  filterCompanySelect,
+  formatIndianCurrencyCompact,
+  formatNaturalFrequency,
+  formatPaiseCompact,
+} from './ux.js';
 
 const INR_FORMATTER = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -60,7 +66,29 @@ function clearChildren(node) {
 
 function formatPaise(paise) {
   if (typeof paise !== 'number' || !Number.isFinite(paise)) return '—';
+  const rupees = paise / 100;
+  if (Math.abs(rupees) >= 1e5) {
+    return formatPaiseCompact(paise).combined;
+  }
   return INR_FORMATTER.format(paise / 100);
+}
+
+function formatFilingMetricValue(value, unit) {
+  if (value === null || value === undefined || value === '') return { primary: '—', exact: null };
+  const rawStr = String(value);
+  const unitStr = String(unit || '').trim();
+  const num = Number(value);
+  if (unitStr.toUpperCase() === 'INR' && Number.isFinite(num) && Math.abs(num) >= 1e5) {
+    const formatted = formatIndianCurrencyCompact(num, { exactDecimals: 0 });
+    return {
+      primary: formatted.compact,
+      exact: `${Number(num).toLocaleString('en-IN')} INR`,
+    };
+  }
+  return {
+    primary: `${rawStr} ${unitStr}`.trim(),
+    exact: null,
+  };
 }
 
 function formatPercent(ratio) {
@@ -257,23 +285,59 @@ export function renderCompanies(state) {
 
   const placeholder = document.createElement('option');
   placeholder.value = '';
-  placeholder.textContent = 'Select a company to research…';
+  placeholder.textContent = 'Select a company to understand…';
   select.appendChild(placeholder);
 
+  const realCompanies = [];
+  const practiceCompanies = [];
   for (const c of state.companies) {
+    const id = c.company_id || c.id || c.ticker || c.symbol || '';
+    const isReal =
+      !c.is_synthetic &&
+      !/^FICT_/i.test(id) &&
+      (String(c.data_origin || '').toLowerCase() === 'real' ||
+        /^(ICICIBANK|HDFCBANK)$/i.test(id) ||
+        c.has_filings === true);
+    if (isReal) realCompanies.push(c);
+    else practiceCompanies.push(c);
+  }
+
+  const appendCompanyOption = (parent, c, groupTag) => {
     const opt = document.createElement('option');
     const id = c.company_id || c.id || c.ticker || c.symbol || '';
     const symbol = c.ticker || c.symbol || id;
     const name = c.name || c.company_name || '';
     const sector = c.sector ? ` · ${c.sector}` : '';
+    const badgeTag = groupTag === 'real' ? 'Real SEC filings' : 'Practice data';
     opt.value = id;
-    opt.textContent = name ? `${symbol} — ${name}${sector}` : `${symbol}${sector}`;
-    select.appendChild(opt);
+    if (opt.dataset) opt.dataset.companyGroup = `${groupTag} ${badgeTag}`;
+    opt.textContent = name
+      ? `${symbol} — ${name}${sector} (${badgeTag})`
+      : `${symbol}${sector} (${badgeTag})`;
+    parent.appendChild(opt);
+  };
+
+  if (realCompanies.length > 0) {
+    const realGroup = document.createElement('optgroup');
+    realGroup.label = 'Real companies (verified SEC EDGAR filings)';
+    realCompanies.forEach((c) => appendCompanyOption(realGroup, c, 'real'));
+    select.appendChild(realGroup);
+  }
+  if (practiceCompanies.length > 0) {
+    const practiceGroup = document.createElement('optgroup');
+    practiceGroup.label = 'Practice companies (fictional sample data)';
+    practiceCompanies.forEach((c) => appendCompanyOption(practiceGroup, c, 'practice'));
+    select.appendChild(practiceGroup);
   }
 
   select.disabled = state.uiState === 'queued' || state.uiState === 'running';
   if (prev && state.companies.some((c) => (c.company_id || c.id || c.ticker || c.symbol) === prev)) {
     select.value = prev;
+  }
+
+  const searchInput = el('company-search-input');
+  if (searchInput && searchInput.value) {
+    filterCompanySelect(select, searchInput.value, el('company-search-status'));
   }
 
   const selected = state.companies.find(
@@ -382,17 +446,20 @@ export function renderOverviewSnapshot(state) {
 
   if (forecast && String(forecast.status || '').toLowerCase() !== 'abstained' && forecast.p != null) {
     setText('snap-forecast', `${(Number(forecast.p) * 100).toFixed(1)}%`);
-    setText('snap-forecast-sub', forecast.n != null ? `Sample k = ${forecast.k ?? '—'} / n = ${forecast.n}` : 'Deterministic estimate');
+    setText(
+      'snap-forecast-sub',
+      formatNaturalFrequency(Number(forecast.p), forecast.k, forecast.n),
+    );
   } else {
     const hist = run.manifest?.historical_estimate;
-    setText('snap-forecast', 'Forward unavailable');
+    setText('snap-forecast', 'Not available');
     setText(
       'snap-forecast-sub',
       hist && hist.n != null
         ? hist.p != null
-          ? `Abstained · ${hist.status === 'provisional' ? 'Provisional hist. est.' : 'Historical est.'} ${hist.p_pct || hist.p} (k=${hist.k}/${hist.n})`
-          : `Abstained · Historical probability unavailable (k=${hist.k}/${hist.n}; min ${hist.min_required_windows || 12} windows)`
-        : 'No probability committed',
+          ? `${formatNaturalFrequency(Number(hist.p), hist.k, hist.n)} (${hist.status === 'provisional' ? 'past estimate only' : 'historical only'})`
+          : `Stopped · Too few past windows (${hist.k}/${hist.n}; needs at least ${hist.min_required_windows || 12})`
+        : 'No probability estimate given',
     );
   }
 
@@ -640,10 +707,16 @@ export function renderReportTab(state) {
     setBadge('forecast-state-badge', 'Forward forecast unavailable', 'neutral');
     setText('forecast-prob', 'Abstained');
     setText(
+      'forecast-frequency',
+      hist && hist.n != null && hist.p != null
+        ? `Past record only: ${formatNaturalFrequency(Number(hist.p), hist.k, hist.n)}`
+        : 'VeriDesk did not guess because verified forward data is missing.',
+    );
+    setText(
       'forecast-eligibility-note',
       hist && hist.n != null
         ? hist.p != null
-          ? `${hist.status === 'provisional' ? 'Provisional historical outperformance estimate (exchange calendar unverified; non-prospective)' : 'Historical outperformance estimate (non-prospective)'}: ${hist.p_pct || hist.p} (k=${hist.k}/n=${hist.n}, ${hist.sample_range || '—'})`
+          ? `${hist.status === 'provisional' ? 'Provisional historical outperformance estimate' : 'Historical outperformance estimate'} (${formatNaturalFrequency(Number(hist.p), hist.k, hist.n)} — exchange calendar unverified; non-prospective): ${hist.p_pct || hist.p} (k=${hist.k}/n=${hist.n}, ${hist.sample_range || '—'})`
           : `Historical probability unavailable: insufficient sample (k=${hist.k}/n=${hist.n}; minimum ${hist.min_required_windows || 12} non-overlapping windows required, ${hist.sample_range || '—'})`
         : 'No forward probability committed',
     );
@@ -659,18 +732,19 @@ export function renderReportTab(state) {
     const rawMinP = run.policy?.eligibility_min_p ?? run.policy?.min_eligibility_probability;
     const threshold = rawMinP != null ? Number(rawMinP) : null;
     const thresholdLabel = threshold !== null && Number.isFinite(threshold) ? formatPolicyPercentage(threshold) : null;
-    setBadge('forecast-state-badge', 'Committed', 'ok');
+    setBadge('forecast-state-badge', 'Estimate ready', 'ok');
     setText('forecast-prob', Number.isFinite(pNum) ? `${pct.toFixed(1)}%` : '—');
+    setText('forecast-frequency', Number.isFinite(pNum) ? formatNaturalFrequency(pNum, forecast.k, forecast.n) : '—');
     if (threshold !== null && Number.isFinite(threshold) && thresholdLabel) {
       const aboveHeuristic = pNum > threshold;
       setText(
         'forecast-eligibility-note',
         aboveHeuristic
-          ? `Above ${thresholdLabel} policy heuristic (evaluated independently by risk engine)`
-          : `Committed at or below ${thresholdLabel} policy heuristic (ineligible for paper allocation, not abstained)`,
+          ? `${formatNaturalFrequency(pNum)} — Above the ${thresholdLabel} safety threshold checked by the risk engine.`
+          : `${formatNaturalFrequency(pNum)} — At or below the ${thresholdLabel} safety threshold, so practice allocation stays paused.`,
       );
     } else {
-      setText('forecast-eligibility-note', 'Committed (eligibility evaluated independently by risk engine)');
+      setText('forecast-eligibility-note', `${formatNaturalFrequency(pNum)} — Eligibility evaluated independently by risk engine.`);
     }
     if (barFill) barFill.style.width = `${pct}%`;
     if (abstainBox) abstainBox.hidden = true;
@@ -1252,7 +1326,7 @@ export function renderResearchWorkspace(state, handlers) {
     startBtn.classList.add('btn-primary');
     startBtn.classList.remove('btn-outline');
     const isRetry = state.uiState === 'failed' || state.uiState === 'partial';
-    setText('primary-run-label', isBusy ? 'Research in progress…' : isRetry ? 'Retry research' : 'Start research');
+    setText('primary-run-label', isBusy ? 'Checking company…' : isRetry ? 'Retry check' : 'Understand company');
   }
   if (exportBtn) {
     exportBtn.disabled = !state.activeRunId || isBusy;
@@ -1676,9 +1750,18 @@ export function renderFilingsExplorer(state, handlers = {}) {
       periodSub.textContent = `${m.period || 'FY2026'} · ${m.metric_id || ''}`;
       tdLabel.append(strongLabel, periodSub);
 
+      const formattedVal = formatFilingMetricValue(m.value, m.unit);
       const tdVal = document.createElement('td');
-      tdVal.className = 'num tech-mono';
-      tdVal.textContent = `${m.value ?? '—'} ${m.unit || ''}`.trim();
+      tdVal.className = 'num';
+      const primaryVal = document.createElement('div');
+      primaryVal.textContent = formattedVal.primary;
+      tdVal.appendChild(primaryVal);
+      if (formattedVal.exact) {
+        const exactVal = document.createElement('div');
+        exactVal.className = 'body-subtle tech-mono';
+        exactVal.textContent = `Exact: ${formattedVal.exact}`;
+        tdVal.appendChild(exactVal);
+      }
 
       const tdLoc = document.createElement('td');
       const locDiv = document.createElement('div');
@@ -1696,7 +1779,7 @@ export function renderFilingsExplorer(state, handlers = {}) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-outline btn-sm';
-      btn.textContent = 'Verify claim';
+      btn.textContent = 'Check this figure';
       btn.addEventListener('click', () => {
         if (typeof handlers.onPrefillClaimFromMetric === 'function') {
           handlers.onPrefillClaimFromMetric(co, m);
@@ -1871,7 +1954,7 @@ export function renderCalibrationSection(state) {
   const bt = calData.backtest || calData.paper_backtest || null;
   const finalNav = bt?.final_nav_paise ?? bt?.ending_nav_paise;
   const totalFees = bt?.total_fees_paise ?? bt?.cumulative_fees_paise;
-  setText('bt-start-nav', bt?.starting_nav_paise != null ? formatPaise(bt.starting_nav_paise) : '₹1,00,000.00');
+  setText('bt-start-nav', bt?.starting_nav_paise != null ? formatPaise(bt.starting_nav_paise) : '₹1 lakh (₹1,00,000.00)');
   setText('bt-final-nav', finalNav != null ? formatPaise(finalNav) : '—');
   setText('bt-fees', totalFees != null ? formatPaise(totalFees) : '—');
   setText(
@@ -1970,7 +2053,7 @@ export function renderMarketLabPage(state) {
   if (submitBtn) {
     const hasText = Boolean(input && input.value.trim().length > 0);
     submitBtn.disabled = isChildRunning || !hasText;
-    setText('submit-shock-label', isChildRunning ? 'Evaluating event…' : 'Submit event');
+    setText('submit-shock-label', isChildRunning ? 'Testing event…' : 'Test this event');
   }
 
   const childProgress = el('lab-child-progress');

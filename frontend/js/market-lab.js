@@ -25,6 +25,7 @@ import {
   isParentShockEligible,
 } from './state.js';
 import { renderExecutionModeAndProvenance, renderMarketLabPage } from './render.js';
+import { hydrateTermTips } from './ux.js';
 import {
   getQueryParam,
   initAuthDialog,
@@ -535,7 +536,10 @@ function bindEvents() {
   });
 
   document.getElementById('shock-form')?.addEventListener('submit', handleShockSubmit);
-  onLanguageChange(() => syncUi());
+  onLanguageChange(() => {
+    hydrateTermTips(document);
+    syncUi();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {

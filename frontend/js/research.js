@@ -43,6 +43,7 @@ import {
   setQueryParams,
 } from './shared.js';
 import { onLanguageChange } from './i18n.js';
+import { filterCompanySelect, hydrateTermTips } from './ux.js';
 
 const state = createInitialState();
 let activePollTimer = null;
@@ -122,11 +123,14 @@ const handlers = {
   onClaimClick: (claimId, triggerBtn) => openEvidenceByClaimId(claimId, triggerBtn),
   onInspectEvidence: (evidenceId, triggerBtn) => openEvidenceDrawer(evidenceId, triggerBtn),
   onSelectClaimReplay: (verificationId) => {
+    const adv = document.getElementById('ws-claim-advanced-options');
     const modeSel = document.getElementById('claim-mode-select');
     const replayInput = document.getElementById('claim-replay-id');
+    if (adv) adv.open = true;
     if (modeSel) modeSel.value = 'replay';
     if (replayInput) replayInput.value = verificationId;
     syncClaimModeControls();
+    replayInput?.focus?.();
   },
   onPrefillClaimFromMetric: (company, metric) => {
     const input = document.getElementById('claim-text-input');
@@ -909,6 +913,22 @@ function bindEvents() {
     syncUi();
   });
 
+  document.getElementById('company-search-input')?.addEventListener('input', (e) => {
+    filterCompanySelect(
+      document.getElementById('company-select'),
+      e.target.value,
+      document.getElementById('company-search-status'),
+    );
+  });
+
+  document.getElementById('claim-company-search-input')?.addEventListener('input', (e) => {
+    filterCompanySelect(
+      document.getElementById('claim-company-select'),
+      e.target.value,
+      document.getElementById('claim-company-search-status'),
+    );
+  });
+
   document.getElementById('run-mode-select')?.addEventListener('change', syncRunModeControls);
   document.getElementById('claim-mode-select')?.addEventListener('change', syncClaimModeControls);
   syncRunModeControls();
@@ -971,7 +991,10 @@ function bindEvents() {
   const auditDialog = document.getElementById('audit-dialog');
   document.getElementById('close-audit-btn')?.addEventListener('click', () => auditDialog?.close());
 
-  onLanguageChange(() => syncUi());
+  onLanguageChange(() => {
+    hydrateTermTips(document);
+    syncUi();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {

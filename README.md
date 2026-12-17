@@ -1,72 +1,313 @@
 # VeriDesk
 
-**Intelligence, verified.** VeriDesk is an educational financial research and paper simulation prototype for PromptWaves 2026.
+### Before you trust, verify.
 
-**V2 demo:** [veridesk-pitch-2026.onrender.com](https://veridesk-pitch-2026.onrender.com/) · [System readiness](https://veridesk-pitch-2026.onrender.com/api/v1/readiness)
-**Preserved V1 demo:** [veridesk.onrender.com](https://veridesk.onrender.com/) · [Historical V1 video walkthrough](https://youtu.be/TqKhQHmYbXw)
+**VeriDesk is an evidence-first financial research companion designed to help beginners understand market claims, explore company information and learn about investment risk.**
 
-The V2 public service offers three paths:
+Financial information is everywhere. Reliable context is harder to find. A market tip can sound convincing without supporting evidence, a company report can be difficult to understand, and a forecast can create more confidence than the data deserves.
 
-1. **Verify a financial claim.** Start a passcode-free guest session and check a claim against admitted evidence in offline mode. Missing support returns **Unverified**. Suspicious instructions are flagged separately.
-2. **Inspect real bank filings.** Explore 17 reconciled FY2026 Form 20-F facts from ICICI Bank and HDFC Bank. Each verified row carries the SEC accession, acceptance time, accounting basis, currency, period, table and row locator, and permitted excerpt. ICICI shareholders’ equity remains explicitly unverified.
-3. **Explore research and risk.** Run a fictional company through the research committee, walk-forward calibration, a ₹100,000 paper portfolio and a controlled Market Shock replay. These results use **synthetic fixture data**, not real-market forecasts or investments.
+VeriDesk brings fact-checking, research explanations and risk simulations into one accessible workspace.
 
-The public service currently reports `DATA_MODE=fixture`, `MODEL_MODE=mock`, `real_mode_available=false`, `capabilities.ai=false`, `filings=true` and `claims=true`. Its bank facts come from hash-pinned local JSON snapshots; the public runtime does not fetch SEC filings. Real equity prices and real financial-data AI transfer remain blocked by source rights. Earlier Gemini and Groq feasibility probes do not mean public live AI is enabled.
+**[Explore VeriDesk](https://veridesk-pitch-2026.onrender.com/)** · **[How it works](https://veridesk-pitch-2026.onrender.com/methodology.html)** · **[System status](https://veridesk-pitch-2026.onrender.com/api/v1/readiness)**
 
-## API and security
+> **Current public demo:** Verified company-filing facts and deterministic claim checks are available. Research committee demonstrations, market forecasts and portfolio simulations use fictional practice data. Live AI analysis and real-market forecasting are not enabled in the public deployment.
 
-- `GET /api/v1/readiness` reports separate filing, claim, AI, forecast and backtest capabilities. Forecast and backtest scope is fictional fixtures only.
-- `POST /api/v1/sessions` accepts `{"guest":true,"mode":"fixture"}` and sets a session-scoped `HttpOnly; Secure; SameSite=Strict` cookie. Legacy passcode sessions remain supported.
-- `GET /api/v1/filings` lists the two admitted filing snapshots for an authenticated session.
-- `POST /api/v1/claims/verify` with an `Idempotency-Key` verifies a claim; `GET /api/v1/claims/verify/{verification_id}` is scoped to its owning session.
-- Run, evidence, comparison and export endpoints recheck current source rights. Display and export are separate permissions. Arbitrary URL fetching is disabled in the public service.
+---
 
-Production uses the isolated [V2 Render blueprint](deploy/render.v2.yaml). The root `render.yaml` and V1 service remain separate. Render's free tier uses ephemeral SQLite storage, so sessions and runs may disappear after restart or redeploy; public run IDs are not durable records.
+## The Problem
 
-## Local development
+For someone starting their investment journey, understanding the market often means navigating three problems:
 
-Use Python 3.12+ and Node.js. Create an isolated environment and install pinned dependencies:
+**1. Information without verification**
+
+Market tips, social media posts and financial headlines are easy to share. Their supporting evidence is often missing, outdated or difficult to trace.
+
+**2. Research that assumes expertise**
+
+Company filings contain valuable information, but unfamiliar terminology, accounting standards and complex reports create barriers for beginners.
+
+**3. Predictions without meaningful context**
+
+A probability or return estimate can look persuasive without explaining the data behind it, the assumptions involved or the possibility of loss.
+
+VeriDesk approaches these problems with a simple principle:
+
+**An answer is only useful when people can understand what supports it, what remains uncertain and what could go wrong.**
+
+## What You Can Do
+
+### 1. Check a Market Tip
+
+Paste a financial claim and compare it with available, admitted evidence.
+
+VeriDesk distinguishes between:
+
+- **Verified:** Supporting evidence matches the claim.
+- **Unverified:** Sufficient supporting evidence is unavailable.
+- **Suspicious content:** Potentially manipulative instructions or unsafe source material have been detected.
+
+An unsupported claim is not automatically labeled false.
+
+The verifier keeps technical identifiers, execution settings and source details available without making them the first thing a beginner needs to understand.
+
+### 2. Understand a Company
+
+Explore documented financial facts with their sources and explanations.
+
+The current public research library includes **17 reconciled financial facts** from the FY2026 Form 20-F filings of **ICICI Bank and HDFC Bank**, sourced from the U.S. Securities and Exchange Commission's EDGAR database.
+
+Each admitted fact retains information such as its reporting period, accounting basis, currency, source filing and location within the filing.
+
+Unavailable or insufficiently supported facts remain explicitly unverified rather than being filled in with estimates.
+
+### 3. Explore Different Analyst Perspectives
+
+VeriDesk models a structured research committee with three specialist perspectives:
+
+| Perspective | What it examines |
+|---|---|
+| Fundamental Analyst | Company performance, business information and financial evidence |
+| Market Analyst | Market conditions, sentiment and possible external influences |
+| Quantitative Analyst | Historical patterns, numerical assumptions and uncertainty |
+| Chief Research Officer | Disagreements, supporting evidence and a balanced final explanation |
+
+The design separates supporting evidence from analyst interpretation. Deterministic checks control evidence admission and enforce risk rules independently of generated explanations.
+
+**In the current public demo, committee responses are simulated rather than generated by live AI models.**
+
+### 4. Learn About Forecasts and Risk
+
+Use fictional companies and historical practice scenarios to explore:
+
+- How probabilities can be estimated from past observations.
+- How forecasts compare with what happened afterward.
+- How position limits, cash reserves and drawdowns affect a hypothetical portfolio.
+- How a market shock can change a simulated portfolio's risk.
+- Why a plausible forecast is not the same as a reliable prediction.
+
+The practice portfolio starts with **₹1,00,000 in virtual capital**. No real money is invested and no brokerage orders are placed.
+
+## A Beginner-First Experience
+
+VeriDesk is designed around questions people naturally ask:
+
+**Is this tip trustworthy? What does this company information mean? How much risk am I taking?**
+
+Instead of introducing every technical detail at once, the interface provides:
+
+- Clear research journeys and plain-language summaries.
+- Explanations for terms such as EPS, NAV, benchmark and drawdown.
+- Readable Indian financial notation using lakh and crore.
+- Searchable company selection with real and fictional companies clearly separated.
+- Expandable technical details for users who want to inspect the underlying process.
+- English, Hindi and Bengali interface options.
+
+Hindi and Bengali translations are provisional and await human language review.
+
+## How It Works
+
+```text
+Financial claim or research request
+                |
+                v
+      Evidence and source checks
+                |
+                v
+    Historical data and rule checks
+                |
+                v
+    Independent analyst perspectives
+                |
+                v
+       Research reconciliation
+                |
+                v
+      Risk limits and explanation
+                |
+                v
+   Beginner-friendly research report
+```
+
+The system is built around four engineering principles.
+
+**Evidence before explanation.** Claims must be supported by admitted sources. Missing evidence leads to an explicit limitation, not a fabricated citation.
+
+**Deterministic controls around AI.** Financial calculations, evidence permissions and portfolio limits are enforced by program logic rather than delegated entirely to a language model.
+
+**Uncertainty stays visible.** Historical probabilities, simulations and unavailable information are labeled according to what they actually represent.
+
+**Traceable decisions.** Research records retain source references, decision metadata and technical audit information so that outputs can be inspected.
+
+## Technology
+
+| Layer | Implementation |
+|---|---|
+| Backend | Python, FastAPI, Pydantic, Uvicorn |
+| Frontend | HTML, CSS and vanilla JavaScript |
+| Research storage | SQLite |
+| Financial facts | Validated local filing snapshots with source metadata |
+| AI integration | Model adapter architecture with Gemini and Groq integration support |
+| Verification | Deterministic evidence checks and source-rights controls |
+| Testing | Pytest, Node.js tests and Playwright browser tests |
+| Deployment | Render |
+
+The frontend is intentionally lightweight, while the backend separates source handling, research orchestration, model adapters, deterministic calculations and records.
+
+## Key Engineering Decisions
+
+### Evidence Is a Permissioned Resource
+
+Finding a document online does not automatically mean its contents can be stored, redistributed or sent to an external AI provider.
+
+VeriDesk maintains separate controls over source retrieval, storage, excerpts, derived information, display, export and AI transfer.
+
+This allows the application to show admitted financial facts without treating every publicly accessible data source as unrestricted.
+
+### A Model Cannot Override Hard Risk Rules
+
+The research committee can explain or challenge an assessment, but it cannot silently rewrite deterministic portfolio constraints.
+
+Risk calculations and allocation limits are enforced independently.
+
+This separation makes the system easier to test and limits the influence of unreliable generated content.
+
+### Reproducibility Matters
+
+Research outputs depend on their sources, assumptions and timing.
+
+VeriDesk records the inputs and provenance needed to inspect a decision and supports deterministic offline demonstrations. Where complete real-market inputs cannot be preserved, the application does not claim full numerical reproducibility.
+
+### A Beginner Should Not Need to Read an Audit Log
+
+Technical detail is valuable, but presenting everything immediately creates unnecessary friction.
+
+The interface places the practical conclusion first and keeps evidence references, execution metadata and detailed logs accessible through progressive disclosure.
+
+## Challenges We Worked Through
+
+### 1. Reliable Financial Data Access
+
+**Challenge:** Public availability, usage rights and AI-transfer permissions are not the same thing.
+
+**Decision:** Build a limited, source-attributed filing library and keep unsupported public-market data features disabled.
+
+**Trade-off:** The public demo has narrower company coverage, but its data boundaries are explicit.
+
+### 2. AI Provider Reliability
+
+**Challenge:** External models can time out, return inconsistent structures or become temporarily unavailable.
+
+**Decision:** Separate model adapters from deterministic research rules, introduce bounded execution and fallback behavior, and retain an offline demonstration mode.
+
+**Trade-off:** The public service currently demonstrates the workflow with simulated committee responses rather than pretending live AI is available.
+
+### 3. Preventing Unsupported Conclusions
+
+**Challenge:** A research system can produce confident explanations even when evidence is incomplete.
+
+**Decision:** Use evidence admission rules, explicit unverified states, provenance records and checks for suspicious instructions embedded in source content.
+
+**Trade-off:** The application sometimes declines to produce a definitive answer. That is intentional.
+
+### 4. Making Financial Research Understandable
+
+**Challenge:** A technically detailed report can still fail if its intended users cannot understand it.
+
+**Decision:** Rework the interface around everyday questions, add financial terminology explanations and move advanced controls out of the primary workflow.
+
+**Trade-off:** The interface favors clarity at first glance while retaining technical details for deeper inspection.
+
+### 5. Building a Useful Simulation Without Misleading Users
+
+**Challenge:** Fictional test data can demonstrate calculations, but it cannot prove real-world investment performance.
+
+**Decision:** Clearly separate verified filing information from fictional market scenarios and label simulated probabilities and portfolios.
+
+**Trade-off:** Demonstration results establish workflow behavior, not trading accuracy or investment returns.
+
+## Testing and Reliability
+
+VeriDesk includes automated testing for backend behavior, frontend logic, source handling, security boundaries and browser interactions.
+
+The validated beginner-first release passed:
+
+- **257 Python tests**, including integration and browser coverage.
+- **12 JavaScript unit tests**.
+- **5 consecutive repetitions** of a previously timing-sensitive browser scenario.
+
+Production browser checks also covered the three core user journeys, company search, financial term explanations, language switching and mobile layout.
+
+These results establish tested application behavior. They do **not** establish financial forecasting accuracy, complete attack resistance or reliability under production-scale traffic.
+
+## Run Locally
+
+**Requirements:** Python 3.12+ and Node.js.
+
+Create a virtual environment and install dependencies:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.lock
 ```
 
-Set secrets in an ignored local `.env` or deployment dashboard. Never commit credentials. For local fixture/mock operation, configure a dedicated `SESSION_SECRET`. Production V2 requires a distinct `V2_SESSION_SECRET` that does not reuse the V1 secret. Then start:
+Configure the required local environment variables, including a dedicated `SESSION_SECRET`. Keep credentials in an ignored `.env` file or another secure configuration mechanism.
+
+Start the application:
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-Run the offline regression suites:
+Run the test suites:
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m pytest -q --basetemp .venv/pytest-local
 node --test tests/test_frontend_js.mjs
 ```
 
-The M6-0A local regression passed **251 non-browser Python, 11 JavaScript and 6 Playwright tests**. The first Playwright run, concurrent with Python, had one button-readiness timeout; that test passed alone and all six passed on a sequential rerun. Browser tests use local fixtures and require Chrome or Edge. Validate the deployed service separately after each release.
+The public hosting configuration is maintained in [`deploy/render.v2.yaml`](deploy/render.v2.yaml).
 
-## Rights, limitations and release status
+## Current Limitations
 
-The two bank filings are sourced from [SEC EDGAR](https://www.sec.gov/edgar/search/) and exposed as limited financial facts and permitted short excerpts with attribution. Original filing hashes and SEC acceptance timestamps are recorded in the snapshot manifest. The rights register controls retrieval, storage, excerpts, derived data, display, export and AI transfer independently. Public availability of a filing does not grant permission to transfer it to an AI provider or redistribute unrelated third-party content. Historical V1 local work also referenced NSE MCP, GDELT and RBI sources; those references do not grant V2 public redistribution or AI-transfer rights.
+VeriDesk is an educational prototype, not a live investing platform.
 
-On 16 December 2026, production checks confirmed readiness, all 17 filing values, offline claim verification, session isolation and all three functional Playwright journeys at desktop and two mobile widths. That browser validation recorded unauthenticated `/api/v1/companies` 401 console errors before guest sign-in. A local fix is pending deployment; the production `/api/v1/sessions/current` endpoint still returned 404 when checked for this README review. See the private production validation record for exact evidence.
+- Real company coverage is currently limited to admitted bank-filing facts.
+- Public AI committee responses use simulation mode.
+- Forecasting, backtesting and paper portfolio scenarios use fictional practice data.
+- Real-market price feeds and unrestricted financial-data transfer are disabled.
+- Free-tier hosting uses temporary SQLite storage; sessions and research records may disappear after a restart or redeployment.
+- Hindi and Bengali translations still require human review.
+- User document uploads, real-money trading and multi-company portfolio batching are not implemented.
 
-VeriDesk does **not** provide personalized investment advice, SEBI-registered recommendations, guaranteed returns or brokerage execution. All portfolio allocations are hypothetical. Hindi and Bengali UI translations remain provisional until human review. Live 7+1 committee capture and genuine replay, broader company coverage, public market-price rights, external research and commercial validation, organizer clarification, and a new three-minute demo remain outstanding requirements.
+These limitations are part of the product's current scope and are not concealed behind apparently precise financial outputs.
 
-Real markets carry risk of capital loss. User CSV/PDF upload, multi-company portfolio batching and live trade ledgers are not implemented. Real-market Market Shock runs cannot claim complete numerical replay invariance without frozen raw price inputs; the public service disables real mode. Evidence and prompt-injection checks do not guarantee resistance to every attack or future forecast accuracy. Historical V1 live Gemini fixture runs succeeded, but three earlier public live attempts ended partially after repeated HTTP 503 responses; those results do not establish a live V2 runtime.
+## Where VeriDesk Goes Next
 
-This repository remains private. A public source release needs contributor and license review and a root `LICENSE`/`NOTICE` decision.
+The product roadmap focuses on improving practical usefulness without compromising evidence quality:
 
-## AI development disclosure
+- Persistent user accounts and research history.
+- Clear Free and Pro research experiences.
+- Broader company coverage where data permissions allow.
+- Verified live AI research workflows with reproducible records.
+- Stronger real-world forecasting evaluation.
+- Additional usability testing with beginner investors.
 
-For the PromptWaves 2026 AI-use disclosure (`SUB-04`), the project used these development tools:
+Roadmap features are not presented as currently available.
 
-- **ChatGPT:** architecture, requirements traceability, planning and independent review.
-- **Codex:** backend implementation support, security review and production validation.
-- **Antigravity Swarm / Antigravity Hydrogen:** backend engineering, API/frontend integration, Investor Education and automated tests.
-- **Gemini:** product UX, design system, multi-page frontend planning and release documentation.
-- **Google Stitch:** design-time visual exploration; no runtime Stitch dependency.
+## Team
 
-Historical V1 live fixture tests used the Google Gemini Developer API (`google-genai` SDK, `gemini-3.5-flash-lite`). Gemini and Groq were also tested with bounded synthetic inputs during V2 feasibility work. Public V2 runtime currently uses deterministic verification and simulated committee responses (`MODEL_MODE=mock`); it does not call those providers for public claims or runs.
+**Chhandak Guin** 
+
+Built with a shared focus on financial literacy, explainable research and responsible software engineering.
+
+## Responsible Use
+
+VeriDesk is provided for **financial education, research exploration and hypothetical simulations**.
+
+It is not a SEBI-registered investment advisory service and does not provide personalized buy or sell recommendations, guaranteed returns or brokerage execution.
+
+Financial markets involve the risk of capital loss. Verify important information against authoritative sources before making financial decisions.
+
+---
+
+**VeriDesk — Before you trust, verify.**

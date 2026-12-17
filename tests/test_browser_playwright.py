@@ -268,8 +268,11 @@ def test_expired_active_session_and_invalid_run_links(playwright_browser, live_s
             if "/api/v1/" in response.url and response.status >= 400 else None)
     try:
         page.goto(f"{live_server}/research.html", wait_until="networkidle")
-        page.locator("#inline-guest-btn").click()
-        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+        with page.expect_response(lambda r: "/api/v1/calibration" in r.url and r.status == 200):
+            page.locator("#inline-guest-btn").click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#company-select option').length > 1 && !document.getElementById('primary-run-btn')?.disabled"
+        )
 
         context.add_cookies([{
             "name": "pw_session", "value": "expired-while-page-is-open",
@@ -281,8 +284,11 @@ def test_expired_active_session_and_invalid_run_links(playwright_browser, live_s
         assert api_errors == [(401, f"{live_server}/api/v1/runs")]
         assert len(console_errors) == 1 and "401" in console_errors[0]
 
-        page.locator("#inline-guest-btn").click()
-        page.wait_for_function("document.querySelectorAll('#company-select option').length > 1")
+        with page.expect_response(lambda r: "/api/v1/calibration" in r.url and r.status == 200):
+            page.locator("#inline-guest-btn").click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#company-select option').length > 1 && !document.getElementById('primary-run-btn')?.disabled"
+        )
         page.goto(f"{live_server}/research.html?run_id=run_missing123", wait_until="networkidle")
         assert page.locator("#global-banner-title").inner_text() == "Previous research report not found"
         assert "run_id=" not in page.url

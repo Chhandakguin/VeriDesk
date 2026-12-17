@@ -222,7 +222,8 @@ export function formatIndianCurrencyCompact(rupeesInput, options = {}) {
   } else if (abs >= 1e7) {
     // 1 crore = 1e7 INR
     const crore = abs / 1e7;
-    const decimals = crore >= 1000 ? 0 : 2;
+    const isWholeCrore = Math.abs(crore - Math.round(crore)) < 0.005;
+    const decimals = crore >= 100000 || isWholeCrore ? 0 : 2;
     compact = `${sign}₹${crore.toLocaleString('en-IN', {
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
@@ -312,12 +313,146 @@ function positionPopoverSafe(popover, button) {
   }
 }
 
+const METRIC_LABELS = {
+  eps_basic: 'Basic earnings per share (EPS)',
+  net_profit: 'Net profit',
+  total_assets: 'Total assets',
+  total_deposits: 'Total deposits',
+  net_loans: 'Net loans',
+  interest_income: 'Interest income',
+  interest_expense: 'Interest expense',
+  net_interest_income: 'Net interest income',
+  operating_profit: 'Operating profit',
+  shareholders_equity: "Shareholders' equity",
+};
+
+const COMPANY_DISPLAY_NAMES = {
+  ICICIBANK: 'ICICI Bank',
+  HDFCBANK: 'HDFC Bank',
+  FICT_IND_01: 'Vanguard Synthetic Engineering (Practice)',
+  FICT_FIN_01: 'Deccan Fictional Finance (Practice)',
+  FICT_IND_02: 'Aravalli Synthetic Components (Practice)',
+};
+
+/**
+ * Formats an ISO timestamp into a clean human-readable date (e.g. "29 Jul 2026"),
+ * falling back cleanly if the input is unparseable.
+ */
+export function formatHumanDate(isoStr) {
+  if (!isoStr || typeof isoStr !== 'string') return '—';
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return isoStr;
+  return new Date(ts).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/**
+ * Turns an internal claim verification reason string into plain consumer language
+ * with Indian Lakh/Crore notation while preserving exact numeric figures.
+ */
+export function humanizeClaimReason(raw) {
+  if (!raw) return '';
+  const text = String(raw).trim();
+  // Match backend format: "Matches admitted claim <id>: <TICKER> <metric_id> (<FY>, <Basis>; <Scope>) = <num> <unit>."
+  const m = /^Matches admitted claim\s+\S+:\s+(\S+)\s+(\S+)\s+\(([^)]+)\)\s*=\s*([0-9.,-]+)\s*([^\s.]+)\.?$/i.exec(text);
+  if (m) {
+    const [, ticker, metricId, contextStr, rawVal, unit] = m;
+    const companyName = COMPANY_DISPLAY_NAMES[ticker.toUpperCase()] || ticker;
+    const metricLabel = METRIC_LABELS[metricId.toLowerCase()] || metricId.replace(/_/g, ' ');
+    const numericVal = Number(rawVal.replace(/,/g, ''));
+    let displayVal = `${rawVal} ${unit}`;
+    if (unit.toUpperCase() === 'INR' && Number.isFinite(numericVal) && Math.abs(numericVal) >= 1e5) {
+      const compact = formatIndianCurrencyCompact(numericVal, { exactDecimals: 0 });
+      displayVal = `${compact.compact} (${Number(numericVal).toLocaleString('en-IN')} INR)`;
+    } else if (/inr\/share/i.test(unit) && Number.isFinite(numericVal)) {
+      displayVal = `₹${numericVal} per share`;
+    }
+    return `Confirmed in ${companyName}'s verified report (${contextStr}): ${metricLabel} is ${displayVal}.`;
+  }
+  return text;
+}
+
+/**
+ * Replaces raw long external URLs with a descriptive consumer-friendly link label.
+ */
+export function formatDescriptiveSourceLabel(url, sourceId = '', lang = currentLangCode()) {
+  const safeUrl = String(url || '').toLowerCase();
+  const labels = {
+    en: {
+      sec: 'Read official SEC Form 20-F filing ↗',
+      rbi: 'View Reserve Bank of India (RBI) notice ↗',
+      generic: 'Open official source page ↗',
+    },
+    hi: {
+      sec: 'आधिकारिक SEC Form 20-F फाइलिंग पढ़ें ↗',
+      rbi: 'भारतीय रिज़र्व बैंक (RBI) परिपत्र देखें ↗',
+      generic: 'आधिकारिक स्रोत पृष्ठ खोलें ↗',
+    },
+    bn: {
+      sec: 'অফিসিয়াল SEC Form 20-F ফাইলিং দেখুন ↗',
+      rbi: 'ভারতীয় রিজার্ভ ব্যাংক (RBI) বিজ্ঞপ্তি দেখুন ↗',
+      generic: 'অফিসিয়াল উৎস পৃষ্ঠা খুলুন ↗',
+    },
+  };
+  const dict = labels[lang] || labels.en;
+  if (safeUrl.includes('sec.gov') || String(sourceId).toLowerCase() === 'sec_edgar') {
+    return dict.sec;
+  }
+  if (safeUrl.includes('rbi.org.in') || String(sourceId).toLowerCase().includes('rbi')) {
+    return dict.rbi;
+  }
+  return dict.generic;
+}
+
+function buildInfoSvgIcon() {
+  if (typeof document.createElementNS !== 'function') {
+    const span = document.createElement('span');
+    span.textContent = 'i';
+    span.setAttribute?.('aria-hidden', 'true');
+    return span;
+  }
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'term-tip-icon');
+
+  const circle = document.createElementNS(svgNs, 'circle');
+  circle.setAttribute('cx', '8');
+  circle.setAttribute('cy', '8');
+  circle.setAttribute('r', '6.25');
+
+  const stem = document.createElementNS(svgNs, 'path');
+  stem.setAttribute('d', 'M8 7.2v3.6');
+
+  const dot = document.createElementNS(svgNs, 'circle');
+  dot.setAttribute('cx', '8');
+  dot.setAttribute('cy', '4.9');
+  dot.setAttribute('r', '0.65');
+  dot.setAttribute('fill', 'currentColor');
+  dot.setAttribute('stroke', 'none');
+
+  svg.appendChild(circle);
+  svg.appendChild(stem);
+  svg.appendChild(dot);
+  return svg;
+}
+
 /**
  * Programmatically builds an accessible toggletip widget without innerHTML.
  */
 export function createTermTip(termKey, labelOverride = null) {
   bindGlobalTipListeners();
-  const entry = getGlossaryEntry(termKey);
+  const lang = currentLangCode();
+  const entry = getGlossaryEntry(termKey, lang);
   if (!entry) return document.createTextNode(labelOverride || termKey);
 
   const wrap = document.createElement('span');
@@ -334,11 +469,13 @@ export function createTermTip(termKey, labelOverride = null) {
   tipSeq += 1;
   const popId = `term-tip-pop-${termKey}-${tipSeq}`;
 
+  const ariaPrefix = lang === 'hi' ? `${entry.label} के बारे में जानें` : lang === 'bn' ? `${entry.label} সম্পর্কে জানুন` : `Explain ${entry.label}`;
+
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'term-tip-btn';
-  btn.textContent = '?';
-  btn.setAttribute('aria-label', `Explain ${entry.label}`);
+  btn.appendChild(buildInfoSvgIcon());
+  btn.setAttribute('aria-label', ariaPrefix);
   btn.setAttribute('aria-expanded', 'false');
   btn.setAttribute('aria-controls', popId);
 
@@ -383,16 +520,19 @@ export function createTermTip(termKey, labelOverride = null) {
 export function hydrateTermTips(root = typeof document !== 'undefined' ? document : null) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   bindGlobalTipListeners();
+  const lang = currentLangCode();
   const nodes = root.querySelectorAll('[data-term-tip]');
   nodes.forEach((node) => {
     const termKey = node.getAttribute('data-term-tip');
-    const entry = getGlossaryEntry(termKey);
+    const entry = getGlossaryEntry(termKey, lang);
     if (!entry) return;
+
+    const ariaPrefix = lang === 'hi' ? `${entry.label} के बारे में जानें` : lang === 'bn' ? `${entry.label} সম্পর্কে জানুন` : `Explain ${entry.label}`;
 
     const existingBtn = node.querySelector?.('.term-tip-btn');
     const existingPop = node.querySelector?.('.term-tip-popover');
     if (existingBtn && existingPop) {
-      existingBtn.setAttribute('aria-label', `Explain ${entry.label}`);
+      existingBtn.setAttribute('aria-label', ariaPrefix);
       const t = existingPop.querySelector('.term-tip-title');
       const b = existingPop.querySelector('.term-tip-body');
       if (t) t.textContent = entry.title;
@@ -400,7 +540,6 @@ export function hydrateTermTips(root = typeof document !== 'undefined' ? documen
       return;
     }
 
-    // Build inside clean host span
     while (node.firstChild) node.removeChild(node.firstChild);
     const built = createTermTip(termKey);
     while (built.firstChild) node.appendChild(built.firstChild);

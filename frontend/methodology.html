@@ -7,11 +7,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/tokens.css">
-  <link rel="stylesheet" href="css/base.css">
-  <link rel="stylesheet" href="css/layout.css">
-  <link rel="stylesheet" href="css/home.css">
-  <link rel="stylesheet" href="css/responsive.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "/js/api.js": "/js/api.js?v=20261218",
+      "/js/i18n.js": "/js/i18n.js?v=20261218",
+      "/js/render.js": "/js/render.js?v=20261218",
+      "/js/shared.js": "/js/shared.js?v=20261218",
+      "/js/state.js": "/js/state.js?v=20261218",
+      "/js/ux.js": "/js/ux.js?v=20261218",
+      "/js/home.js": "/js/home.js?v=20261218",
+      "/js/research.js": "/js/research.js?v=20261218",
+      "/js/market-lab.js": "/js/market-lab.js?v=20261218"
+    }
+  }
+  </script>
+  <link rel="stylesheet" href="css/tokens.css?v=20261218">
+  <link rel="stylesheet" href="css/base.css?v=20261218">
+  <link rel="stylesheet" href="css/layout.css?v=20261218">
+  <link rel="stylesheet" href="css/home.css?v=20261218">
+  <link rel="stylesheet" href="css/responsive.css?v=20261218">
 </head>
 <body data-page="methodology">
   <a href="#main-content" class="skip-link">Skip to methodology</a>
@@ -77,9 +92,9 @@
       <section class="page-intro">
         <div class="container page-intro-inner">
           <div class="page-intro-copy">
-            <h1 class="page-title" data-i18n="methodology.title">How VeriDesk Works (Methodology)</h1>
-            <p class="lead-copy">
-              A beginner’s guide to how VeriDesk checks facts, gathers three independent analyst viewpoints, calculates historical odds, and enforces practice risk limits.
+            <h1 class="page-title" data-i18n="methodology.title">How VeriDesk Works</h1>
+            <p class="lead-copy" data-i18n="methodology.subtitle">
+              A clear guide to how VeriDesk checks facts, gathers three analyst views, measures historical odds, and enforces practice risk limits.
             </p>
           </div>
         </div>
@@ -88,109 +103,105 @@
       <div class="container editorial-page">
         <!-- VISUAL WORKFLOW -->
         <section class="editorial-section" aria-labelledby="workflow-heading">
-          <h2 id="workflow-heading" class="section-heading">Five clear steps from rumor to report</h2>
-          <p class="body-copy">
+          <h2 id="workflow-heading" class="section-heading" data-i18n="methodology.wf_heading">Five clear steps from rumor to report</h2>
+          <p class="body-copy" data-i18n="methodology.wf_intro">
             Every company report follows the same disciplined steps. Automated rule checks control what evidence analysts are allowed to use and enforce hard practice portfolio limits.
           </p>
           <ol class="workflow-steps">
             <li class="workflow-step">
               <span class="workflow-num">01</span>
-              <h3 class="workflow-title">Fact filter</h3>
-              <p class="workflow-desc">Checks official rights and blocks unverified rumors or spam tricks.</p>
+              <h3 class="workflow-title" data-i18n="methodology.s1_title">Fact filter</h3>
+              <p class="workflow-desc" data-i18n="methodology.s1_desc">Checks official rights and blocks unverified rumors or spam tricks.</p>
             </li>
             <li class="workflow-step">
               <span class="workflow-num">02</span>
-              <h3 class="workflow-title">Past track record</h3>
-              <p class="workflow-desc">Computes historical beat/miss rates transparently from past market windows <span data-term-tip="forecast"></span>.</p>
+              <h3 class="workflow-title" data-i18n="methodology.s2_title">Past track record</h3>
+              <p class="workflow-desc"><span data-i18n="methodology.s2_desc">Computes historical beat/miss rates transparently from past market windows.</span> <span data-term-tip="forecast"></span></p>
             </li>
             <li class="workflow-step">
               <span class="workflow-num">03</span>
-              <h3 class="workflow-title">Three analyst views</h3>
-              <p class="workflow-desc">Three AI analysts write separate notes and then question each other’s assumptions.</p>
+              <h3 class="workflow-title" data-i18n="methodology.s3_title">Three analyst views</h3>
+              <p class="workflow-desc" data-i18n="methodology.s3_desc">Three AI analysts write separate notes and then question each other’s assumptions.</p>
             </li>
             <li class="workflow-step">
               <span class="workflow-num">04</span>
-              <h3 class="workflow-title">Balanced summary</h3>
-              <p class="workflow-desc">The lead officer summarizes proven facts and leaves genuine disagreements visible.</p>
+              <h3 class="workflow-title" data-i18n="methodology.s4_title">Balanced summary</h3>
+              <p class="workflow-desc" data-i18n="methodology.s4_desc">The lead officer summarizes proven facts and leaves genuine disagreements visible.</p>
             </li>
             <li class="workflow-step">
               <span class="workflow-num">05</span>
-              <h3 class="workflow-title">Safety &amp; records</h3>
-              <p class="workflow-desc">Applies strict practice portfolio caps and saves inspectable logs.</p>
+              <h3 class="workflow-title" data-i18n="methodology.s5_title">Safety &amp; records</h3>
+              <p class="workflow-desc" data-i18n="methodology.s5_desc">Applies strict practice portfolio caps and saves inspectable logs.</p>
             </li>
           </ol>
         </section>
 
         <!-- FOUR AI ROLES -->
         <section class="editorial-section" aria-labelledby="ai-roles-heading">
-          <h2 id="ai-roles-heading" class="section-heading">Who writes the analysis?</h2>
+          <h2 id="ai-roles-heading" class="section-heading" data-i18n="methodology.roles_heading">Who writes the analysis?</h2>
           <div class="grid-2">
             <article class="panel">
-              <h3 class="panel-title">Fundamental Intelligence Analyst</h3>
-              <p class="body-copy"><strong>What they do:</strong> Reads company financial health and official filings <span data-term-tip="edgar"></span>—looking closely for missing details, profit quality, and warning signs.</p>
+              <h3 class="panel-title" data-i18n="committee.fund_title">Fundamental Intelligence Analyst</h3>
+              <p class="body-copy"><span data-i18n="methodology.r1_desc">Reads company financial health and official filings—looking closely for missing details, profit quality, and warning signs.</span> <span data-term-tip="edgar"></span></p>
             </article>
             <article class="panel">
-              <h3 class="panel-title">Market Intelligence Analyst</h3>
-              <p class="body-copy"><strong>What they do:</strong> Checks industry headlines and market mood—seeing if news stories match verified company facts.</p>
+              <h3 class="panel-title" data-i18n="committee.mkt_title">Market Intelligence Analyst</h3>
+              <p class="body-copy" data-i18n="methodology.r2_desc">Checks industry headlines and market mood—seeing if news stories match verified company facts.</p>
             </article>
             <article class="panel">
-              <h3 class="panel-title">Quantitative Intelligence Analyst</h3>
-              <p class="body-copy"><strong>What they do:</strong> Focuses on the numbers—explaining past track records against the benchmark <span data-term-tip="benchmark"></span> and pointing out when sample sizes are too small to trust.</p>
+              <h3 class="panel-title" data-i18n="committee.quant_title">Quantitative Intelligence Analyst</h3>
+              <p class="body-copy"><span data-i18n="methodology.r3_desc">Focuses on the numbers—explaining past track records against the benchmark and pointing out when sample sizes are too small to trust.</span> <span data-term-tip="benchmark"></span></p>
             </article>
             <article class="panel panel--cro">
-              <h3 class="panel-title">Chief Research Officer (CRO)</h3>
-              <p class="body-copy"><strong>What they do:</strong> Acts like a calm editor. Weighs all three analyst views and points out unresolved disagreements—cannot override fact filters or risk caps.</p>
+              <h3 class="panel-title" data-i18n="committee.cro_title">Chief Research Officer (CRO)</h3>
+              <p class="body-copy" data-i18n="methodology.r4_desc">Acts like a calm editor. Weighs all three analyst views and points out unresolved disagreements—cannot override fact filters or risk caps.</p>
             </article>
           </div>
         </section>
 
         <!-- FOUR SOFTWARE DEPARTMENTS -->
         <section class="editorial-section" aria-labelledby="departments-heading">
-          <h2 id="departments-heading" class="section-heading">Four safety guardrails in code</h2>
+          <h2 id="departments-heading" class="section-heading" data-i18n="methodology.guards_heading">Four safety guardrails in code</h2>
           <div class="grid-2">
             <article class="panel panel--authority">
-              <h3 class="panel-title">Fact Filter (Compliance)</h3>
-              <p class="body-copy">Checks where every piece of information came from and quarantines unverified claims before analysts can see them.</p>
+              <h3 class="panel-title" data-i18n="methodology.g1_title">Fact Filter (Compliance)</h3>
+              <p class="body-copy" data-i18n="methodology.g1_desc">Checks where every piece of information came from and quarantines unverified claims before analysts can see them.</p>
             </article>
             <article class="panel panel--authority">
-              <h3 class="panel-title">Safety Caps (Risk Management)</h3>
-              <p class="body-copy">Runs a simulated ₹1 lakh (₹1,00,000) practice portfolio with strict limits: max 20% in one company, max 35% in one sector, at least 20% in cash, 8% worst-loss limit, and an automatic pause at a 10% drawdown <span data-term-tip="drawdown"></span>.</p>
+              <h3 class="panel-title" data-i18n="methodology.g2_title">Safety Caps (Risk Management)</h3>
+              <p class="body-copy"><span data-i18n="methodology.g2_desc">Runs a simulated ₹1 lakh (₹1,00,000) practice portfolio with strict limits: max 20% in one company, max 35% in one sector, at least 20% in cash, 8% worst-loss limit, and an automatic pause at a 10% drawdown.</span> <span data-term-tip="drawdown"></span></p>
             </article>
             <article class="panel panel--authority">
-              <h3 class="panel-title">Permanent Audit Log (Research Records)</h3>
-              <p class="body-copy">Saves rights-checked snapshots so you can double-check any report or practice shock replay afterward.</p>
+              <h3 class="panel-title" data-i18n="methodology.g3_title">Permanent Audit Log (Research Records)</h3>
+              <p class="body-copy" data-i18n="methodology.g3_desc">Saves rights-checked snapshots so you can double-check any report or practice shock replay afterward.</p>
             </article>
             <article class="panel panel--authority">
-              <h3 class="panel-title">Plain-English Brief (Investor Education)</h3>
-              <p class="body-copy">Turns analyst debate into clear takeaways: what we know, the strongest counter-argument, open questions, and key term definitions.</p>
+              <h3 class="panel-title" data-i18n="methodology.g4_title">Plain-English Brief (Investor Education)</h3>
+              <p class="body-copy" data-i18n="methodology.g4_desc">Turns analyst debate into clear takeaways: what we know, the strongest counter-argument, open questions, and key term definitions.</p>
             </article>
           </div>
         </section>
 
         <!-- DETERMINISTIC FORECASTING & RING CROSS-EXAMINATION -->
         <section class="editorial-section" aria-labelledby="controls-heading">
-          <h2 id="controls-heading" class="section-heading">Odds, cross-checks &amp; practice shock tests</h2>
+          <h2 id="controls-heading" class="section-heading" data-i18n="methodology.ctrl_heading">Odds, cross-checks &amp; practice shock tests</h2>
           <div class="grid-2">
             <article class="panel">
-              <h3 class="panel-title">No AI guesswork on odds</h3>
-              <p class="body-copy">
-                Instead of letting chatbots guess future prices, VeriDesk counts how often a stock beat its market yardstick (<span data-term-tip="benchmark"></span>) across past non-overlapping 20-day periods (at least 12 periods needed). When verified history is missing, VeriDesk refuses to guess.
-              </p>
+              <h3 class="panel-title" data-i18n="methodology.c1_title">No AI guesswork on odds</h3>
+              <p class="body-copy"><span data-i18n="methodology.c1_desc">Instead of letting chatbots guess future prices, VeriDesk counts how often a stock beat its market yardstick across past non-overlapping 20-day periods (at least 12 periods needed). When verified history is missing, VeriDesk refuses to guess.</span> <span data-term-tip="benchmark"></span></p>
             </article>
             <article class="panel">
-              <h3 class="panel-title">Analysts checking each other</h3>
-              <p class="body-copy">
-                After forming independent notes, each analyst formally questions another to catch mistakes. In the Risk Lab, you can test whether an unverified rumor tricks the system or keeps quantitative safety limits intact.
-              </p>
+              <h3 class="panel-title" data-i18n="methodology.c2_title">Analysts checking each other</h3>
+              <p class="body-copy" data-i18n="methodology.c2_desc">After forming independent notes, each analyst formally questions another to catch mistakes. In the Risk Lab, you can test whether an unverified rumor tricks the system or keeps quantitative safety limits intact.</p>
             </article>
           </div>
         </section>
 
         <!-- COLLAPSED TECHNICAL DETAILS (Only place live readiness telemetry appears) -->
         <section class="editorial-section" aria-labelledby="tech-heading">
-          <h2 id="tech-heading" class="section-heading">Runtime environment</h2>
+          <h2 id="tech-heading" class="section-heading" data-i18n="methodology.tech_heading">Runtime environment</h2>
           <details id="methodology-tech-details" class="disclosure-box">
-            <summary class="disclosure-summary">Technical details</summary>
+            <summary class="disclosure-summary" data-i18n="methodology.tech_summary">Technical details</summary>
             <div class="disclosure-content grid-4">
               <div>
                 <span class="meta-label">Service status</span>
@@ -230,35 +241,35 @@
         <div class="footer-grid">
           <div class="footer-brand">
             <a href="index.html" class="brand-wordmark">VeriDesk</a>
-            <p class="footer-tagline">Intelligence, verified.</p>
-            <p class="footer-disclaimer">
-              Educational financial research and paper simulation only. VeriDesk does not provide personalized investment advice, SEBI-registered recommendations, or brokerage execution.
+            <p class="footer-tagline" data-i18n="footer.tagline">Financial clarity, verified.</p>
+            <p class="footer-disclaimer" data-i18n="footer.disclaimer">
+              Educational financial research and practice simulation only. VeriDesk does not provide personalized investment advice, SEBI-registered recommendations, or brokerage execution.
             </p>
           </div>
 
           <div>
-            <h2 class="footer-col-title">Explore</h2>
+            <h2 class="footer-col-title" data-i18n="footer.explore">Explore</h2>
             <ul class="footer-links">
-              <li><a href="research.html">Research</a></li>
-              <li><a href="market-lab.html">Market Lab</a></li>
-              <li><a href="methodology.html">Methodology</a></li>
+              <li><a href="research.html" data-i18n="nav.research">Understand a company</a></li>
+              <li><a href="market-lab.html" data-i18n="nav.market_lab">Risk lab</a></li>
+              <li><a href="methodology.html" data-i18n="nav.methodology">How it works</a></li>
             </ul>
           </div>
 
           <div>
-            <h2 class="footer-col-title">Transparency</h2>
+            <h2 class="footer-col-title" data-i18n="footer.transparency">Transparency</h2>
             <ul class="footer-links">
-              <li><a href="about.html">About</a></li>
-              <li><a href="about.html#data-sources">Data sources</a></li>
-              <li><a href="about.html#research-policy">Research policy</a></li>
-              <li><a href="about.html#limitations">Limitations</a></li>
+              <li><a href="about.html" data-i18n="nav.about">About</a></li>
+              <li><a href="about.html#data-sources" data-i18n="footer.data_sources">Data sources</a></li>
+              <li><a href="about.html#research-policy" data-i18n="footer.research_policy">Research policy</a></li>
+              <li><a href="about.html#limitations" data-i18n="footer.limitations">Limitations</a></li>
             </ul>
           </div>
         </div>
 
         <div class="footer-bottom">
           <span>© 2026 VeriDesk.</span>
-          <span>Autonomous institutional research · Paper simulation only</span>
+          <span data-i18n="footer.bottom_right">Educational financial research · Practice simulation only</span>
         </div>
       </div>
     </footer>

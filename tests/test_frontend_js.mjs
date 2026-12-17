@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -1106,7 +1108,7 @@ test('M2-6: EDGAR Filings Explorer, Execution-Mode Badges, Calibration & Capabil
       },
     },
   });
-  assert.match(globalThis.document.getElementById('cal-synthetic-badge').textContent, /SYNTHETIC FIXTURE — Educational Practice Data Only/);
+  assert.match(globalThis.document.getElementById('cal-synthetic-badge').textContent, /SYNTHETIC FIXTURE/);
   const btStartNav = globalThis.document.getElementById('bt-start-nav').textContent;
   assert.match(btStartNav, /₹1 lakh/);
   assert.match(btStartNav, /₹1,00,000\.00/);
@@ -1145,7 +1147,8 @@ test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric
   assert.equal(globalThis.document.documentElement.lang, 'hi');
   assert.match(globalThis.window.location.href, /lang=hi/);
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /मशीनी अनुवाद/);
+  assert.match(notice.textContent, /हिंदी अनुवाद/);
+  assert.doesNotMatch(notice.textContent, /मालिक|owner/);
   assert.match(notice.textContent, /ICICIBANK, HDFCBANK, FICT_\*/);
   assert.equal(langSelect.value, 'hi');
   assert.notEqual(heading.textContent, 'Check a market tip');
@@ -1158,7 +1161,8 @@ test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric
   assert.equal(globalThis.document.documentElement.lang, 'bn');
   assert.match(globalThis.window.location.href, /lang=bn/);
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /মেশিন-অনূদিত/);
+  assert.match(notice.textContent, /বাংলা অনুবাদ/);
+  assert.doesNotMatch(notice.textContent, /মালিক|owner/);
   assert.match(t('filings.title', {}, 'bn'), /FY2026/);
   assert.match(t('journey3.desc', {}, 'bn'), /100,000 INR/);
 
@@ -1168,21 +1172,56 @@ test('M2-6: i18n EN/HI/BN switcher updates lang, URL, notice & preserves numeric
   assert.doesNotMatch(globalThis.window.location.href, /lang=/);
 });
 
+test('M7 UX parity: every data-i18n attribute across all 5 HTML pages exists in en, hi, and bn', async () => {
+  const { TRANSLATIONS } = await import('../frontend/js/i18n.js');
+  const htmlFiles = ['index.html', 'research.html', 'market-lab.html', 'methodology.html', 'about.html'];
+  const keyRegex = /data-i18n(?:-(?:aria|placeholder|label))?="([^"]+)"/g;
+  const discovered = new Set();
+
+  for (const file of htmlFiles) {
+    const content = fs.readFileSync(path.join(process.cwd(), 'frontend', file), 'utf-8');
+    for (const m of content.matchAll(keyRegex)) {
+      discovered.add(m[1]);
+    }
+  }
+
+  assert.ok(discovered.size >= 40, `Expected >=40 i18n keys across pages, found ${discovered.size}`);
+  for (const key of discovered) {
+    for (const lang of ['en', 'hi', 'bn']) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(TRANSLATIONS[lang], key) && String(TRANSLATIONS[lang][key]).trim().length > 0,
+        `Missing or empty translation for key "${key}" in language "${lang}"`,
+      );
+    }
+  }
+});
+
 test('M7 beginner UX: lakh/crore formatting, natural frequency, grouped company search & toggletips', async () => {
   const h = createDomHarness();
   h.register('company-select', 'select');
   const {
     createTermTip,
     filterCompanySelect,
+    formatDescriptiveSourceLabel,
     formatIndianCurrencyCompact,
     formatNaturalFrequency,
+    humanizeClaimReason,
   } = await import('../frontend/js/ux.js');
   const { renderCompanies } = await import('../frontend/js/render.js');
 
-  // Indian lakh / crore formatting
+  // Indian lakh / crore formatting & humanized reasons
   assert.equal(formatIndianCurrencyCompact(1952184591000).compact, '₹1.95 lakh crore');
   assert.equal(formatIndianCurrencyCompact(100000).compact, '₹1 lakh');
   assert.match(formatIndianCurrencyCompact(100000).combined, /₹1,00,000\.00/);
+  const hdfcHuman = humanizeClaimReason(
+    'Matches admitted claim cl_sec_hdfcbank_fy2026_net_profit: HDFCBANK net_profit (FY2026, U.S. GAAP; Consolidated) = 704793400000.0 INR.',
+  );
+  assert.match(hdfcHuman, /HDFC Bank.*₹70,479\.34 crore/i);
+  assert.doesNotMatch(hdfcHuman, /cl_sec_/);
+  assert.match(
+    formatDescriptiveSourceLabel('https://www.sec.gov/Archives/edgar/data/1144967/d88195d20f.htm', 'sec_edgar', 'en'),
+    /SEC Form 20-F filing/,
+  );
 
   // Natural frequency phrasing
   assert.equal(formatNaturalFrequency(0.615, 8, 13), 'About 6 out of 10 times (61.5%) · 8 of 13 past periods');

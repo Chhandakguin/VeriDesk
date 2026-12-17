@@ -32,9 +32,12 @@ import {
 import { t } from './i18n.js';
 import {
   filterCompanySelect,
+  formatDescriptiveSourceLabel,
+  formatHumanDate,
   formatIndianCurrencyCompact,
   formatNaturalFrequency,
   formatPaiseCompact,
+  humanizeClaimReason,
 } from './ux.js';
 
 const INR_FORMATTER = new Intl.NumberFormat('en-IN', {
@@ -199,25 +202,25 @@ export function renderProvenanceNotice(state) {
 
   if (dataEl) {
     if (dataMode === 'fixture') {
-      dataEl.textContent = 'Research based on fictional demonstration data.';
+      dataEl.textContent = t('provenance.fixture');
     } else if (dataMode === 'real') {
-      dataEl.textContent = 'Real Indian market research (ICICI Bank · NSE local-only, SEC EDGAR, RBI MS-01).';
+      dataEl.textContent = t('provenance.real');
     } else {
-      dataEl.textContent = 'Educational research and paper simulation only.';
+      dataEl.textContent = t('provenance.default');
     }
   }
 
   if (modelEl) {
     const ctxMode = run?.manifest?.research_context_mode;
     if (ctxMode === 'deterministic_only') {
-      modelEl.textContent = 'AI analysis: Deterministic only (AI skipped).';
+      modelEl.textContent = t('provenance.ai_det');
     } else if (ctxMode === 'restricted_context_ai_research') {
       const modeTag = modelMode === 'live' ? 'Live' : 'Simulated';
       modelEl.textContent = `AI analysis: ${modeTag} · Restricted context (SEC filings only; NSE/RBI excluded).`;
     } else if (modelMode === 'mock') {
-      modelEl.textContent = 'AI analysis: Simulated.';
+      modelEl.textContent = t('provenance.ai_simulated');
     } else if (modelMode === 'live') {
-      modelEl.textContent = 'AI analysis: Live.';
+      modelEl.textContent = t('provenance.ai_live');
     } else {
       modelEl.textContent = '';
     }
@@ -264,7 +267,7 @@ export function renderCompanies(state) {
   if (!state.sessionAuthenticated) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'Access research to load available companies…';
+    opt.textContent = 'Start free guest access to choose a company…';
     select.appendChild(opt);
     select.disabled = true;
     setText('cmd-asof', '—');
@@ -285,7 +288,7 @@ export function renderCompanies(state) {
 
   const placeholder = document.createElement('option');
   placeholder.value = '';
-  placeholder.textContent = 'Select a company to understand…';
+  placeholder.textContent = 'Select a company…';
   select.appendChild(placeholder);
 
   const realCompanies = [];
@@ -319,13 +322,13 @@ export function renderCompanies(state) {
 
   if (realCompanies.length > 0) {
     const realGroup = document.createElement('optgroup');
-    realGroup.label = 'Real companies (verified SEC EDGAR filings)';
+    realGroup.label = t('claim.group_real');
     realCompanies.forEach((c) => appendCompanyOption(realGroup, c, 'real'));
     select.appendChild(realGroup);
   }
   if (practiceCompanies.length > 0) {
     const practiceGroup = document.createElement('optgroup');
-    practiceGroup.label = 'Practice companies (fictional sample data)';
+    practiceGroup.label = t('claim.group_practice');
     practiceCompanies.forEach((c) => appendCompanyOption(practiceGroup, c, 'practice'));
     select.appendChild(practiceGroup);
   }
@@ -504,10 +507,10 @@ export function renderExecutionModeAndProvenance(run) {
   const info = formatExecutionModeBadge(reqMode, actMode, run.status);
 
   if (el('ov-requested-mode')) {
-    setBadge('ov-requested-mode', `Requested: ${info.requestedLabel}`, 'neutral');
+    setBadge('ov-requested-mode', `${t('mode.requested')}: ${info.requestedLabel}`, 'neutral');
   }
   if (el('ov-actual-mode')) {
-    setBadge('ov-actual-mode', `Actual: ${info.actualLabel}`, info.variant);
+    setBadge('ov-actual-mode', `${t('mode.actual')}: ${info.actualLabel}`, info.variant);
   }
 
   const provenance = run.provenance || run.manifest?.provenance || {};
@@ -1326,7 +1329,7 @@ export function renderResearchWorkspace(state, handlers) {
     startBtn.classList.add('btn-primary');
     startBtn.classList.remove('btn-outline');
     const isRetry = state.uiState === 'failed' || state.uiState === 'partial';
-    setText('primary-run-label', isBusy ? 'Checking company…' : isRetry ? 'Retry check' : 'Understand company');
+    setText('primary-run-label', isBusy ? t('research.run_busy') : isRetry ? t('btn.retry') : t('research.run_btn'));
   }
   if (exportBtn) {
     exportBtn.disabled = !state.activeRunId || isBusy;
@@ -1347,7 +1350,7 @@ function renderCitationCard(ref) {
 
   const relBadge = document.createElement('span');
   relBadge.className = ref.relationship === 'contradicts' ? 'badge badge--danger' : 'badge badge--ok';
-  relBadge.textContent = ref.relationship === 'contradicts' ? 'Contradicts' : 'Supports';
+  relBadge.textContent = ref.relationship === 'contradicts' ? t('claim.contradicts') : t('claim.supports');
   metaLeft.appendChild(relBadge);
 
   if (ref.accounting_basis) {
@@ -1357,51 +1360,44 @@ function renderCitationCard(ref) {
     metaLeft.appendChild(basisBadge);
   }
 
-  if (ref.unit) {
-    const unitBadge = document.createElement('span');
-    unitBadge.className = 'badge badge--neutral tech-mono';
-    unitBadge.textContent = ref.unit;
-    metaLeft.appendChild(unitBadge);
-  }
-
   head.appendChild(metaLeft);
 
   if (ref.source_id) {
     const srcTag = document.createElement('span');
-    srcTag.className = 'body-subtle tech-mono';
-    srcTag.textContent = ref.source_id;
+    srcTag.className = 'body-subtle';
+    srcTag.textContent =
+      String(ref.source_id).toLowerCase() === 'sec_edgar'
+        ? 'SEC EDGAR Filing'
+        : String(ref.source_id).replace(/_/g, ' ');
     head.appendChild(srcTag);
   }
   card.appendChild(head);
 
-  if (ref.passage_locator) {
-    const loc = document.createElement('p');
-    loc.className = 'body-subtle';
-    loc.textContent = `Locator: ${ref.passage_locator}`;
-    card.appendChild(loc);
+  if (ref.attribution_text) {
+    const attr = document.createElement('p');
+    attr.className = 'body-copy';
+    attr.textContent = ref.attribution_text;
+    card.appendChild(attr);
   }
 
-  const excerpt = document.createElement('blockquote');
-  excerpt.className = 'excerpt-quote';
   if (ref.excerpts_redacted) {
-    excerpt.textContent = 'Excerpt redacted by source rights policy (metadata & locator remain inspectable).';
-  } else {
-    excerpt.textContent = ref.permitted_excerpt || 'No verbatim excerpt provided.';
+    const redNotice = document.createElement('p');
+    redNotice.className = 'body-subtle';
+    redNotice.textContent = 'Excerpt redacted by source rights policy (metadata & locator remain inspectable).';
+    card.appendChild(redNotice);
   }
-  card.appendChild(excerpt);
 
   const foot = document.createElement('div');
   foot.className = 'citation-foot';
 
-  const times = [];
-  if (ref.published_at) times.push(`Published: ${ref.published_at}`);
-  if (ref.retrieved_at) times.push(`Retrieved: ${ref.retrieved_at}`);
-  if (ref.consolidation_scope) times.push(`Scope: ${ref.consolidation_scope}`);
-  if (times.length) {
-    const timeEl = document.createElement('p');
-    timeEl.className = 'body-subtle tech-mono';
-    timeEl.textContent = times.join(' · ');
-    foot.appendChild(timeEl);
+  const metaParts = [];
+  if (ref.published_at) metaParts.push(`Filed: ${formatHumanDate(ref.published_at)}`);
+  if (ref.consolidation_scope) metaParts.push(`Scope: ${ref.consolidation_scope}`);
+  if (metaParts.length) {
+    const metaEl = document.createElement('p');
+    metaEl.className = 'body-subtle';
+    metaEl.textContent = metaParts.join(' · ');
+    foot.appendChild(metaEl);
   }
 
   if (ref.canonical_locator) {
@@ -1410,25 +1406,60 @@ function renderCitationCard(ref) {
       link.href = ref.canonical_locator;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.className = 'text-link body-subtle';
-      link.textContent = ref.canonical_locator;
+      link.className = 'source-link-pill mt-1';
+      link.textContent = formatDescriptiveSourceLabel(ref.canonical_locator, ref.source_id);
       foot.appendChild(link);
     } else {
       const locText = document.createElement('span');
-      locText.className = 'body-subtle tech-mono';
-      locText.textContent = ref.canonical_locator;
+      locText.className = 'body-subtle';
+      locText.textContent = 'Source link unavailable for preview';
       foot.appendChild(locText);
     }
   }
+  card.appendChild(foot);
 
-  if (ref.attribution_text) {
-    const attr = document.createElement('p');
-    attr.className = 'body-subtle';
-    attr.textContent = ref.attribution_text;
-    foot.appendChild(attr);
+  // Move raw locators, table row extracts & UTC timestamps into expandable filing details
+  if (ref.passage_locator || ref.permitted_excerpt || ref.published_at || ref.retrieved_at || ref.source_id) {
+    const details = document.createElement('details');
+    details.className = 'disclosure-box mt-2';
+
+    const summary = document.createElement('summary');
+    summary.className = 'disclosure-summary';
+    summary.textContent = 'Filing section & excerpt';
+
+    const content = document.createElement('div');
+    content.className = 'disclosure-content';
+
+    if (ref.passage_locator) {
+      const loc = document.createElement('p');
+      loc.className = 'body-subtle';
+      loc.textContent = `Locator: ${ref.passage_locator}`;
+      content.appendChild(loc);
+    }
+
+    if (!ref.excerpts_redacted && ref.permitted_excerpt) {
+      const excerpt = document.createElement('blockquote');
+      excerpt.className = 'excerpt-quote mt-2';
+      excerpt.textContent = ref.permitted_excerpt;
+      content.appendChild(excerpt);
+    }
+
+    const techTimes = [];
+    if (ref.source_id) techTimes.push(`Source ID: ${ref.source_id}`);
+    if (ref.published_at) techTimes.push(`Published: ${ref.published_at}`);
+    if (ref.retrieved_at) techTimes.push(`Retrieved: ${ref.retrieved_at}`);
+    if (techTimes.length) {
+      const techP = document.createElement('p');
+      techP.className = 'body-subtle tech-mono mt-2';
+      techP.textContent = techTimes.join(' · ');
+      content.appendChild(techP);
+    }
+
+    details.appendChild(summary);
+    details.appendChild(content);
+    card.appendChild(details);
   }
 
-  card.appendChild(foot);
   return card;
 }
 
@@ -1489,8 +1520,8 @@ export function renderClaimVerifier(state, handlers = {}) {
   setText('claim-normalized-prop', res.normalized_proposition || '—');
 
   const modeInfo = formatExecutionModeBadge(res.requested_mode, res.actual_mode, res.status);
-  setBadge('claim-requested-mode', `Requested: ${modeInfo.requestedLabel}`, 'neutral');
-  setBadge('claim-actual-mode', `Actual: ${modeInfo.actualLabel}`, modeInfo.variant);
+  setBadge('claim-requested-mode', `${t('mode.requested')}: ${modeInfo.requestedLabel}`, 'neutral');
+  setBadge('claim-actual-mode', `${t('mode.actual')}: ${modeInfo.actualLabel}`, modeInfo.variant);
 
   const mixedEl = el('claim-mixed-provider-badge');
   const mixed = extractMixedProviderFlag(res.provenance, res.usage);
@@ -1510,13 +1541,22 @@ export function renderClaimVerifier(state, handlers = {}) {
   }
 
   const reasonsList = el('claim-reasons-list');
+  const rawReasonsList = el('claim-raw-reasons');
+  const reasons = Array.isArray(res.reasons) && res.reasons.length ? res.reasons : ['No detailed reason returned.'];
   if (reasonsList) {
     clearChildren(reasonsList);
-    const reasons = Array.isArray(res.reasons) && res.reasons.length ? res.reasons : ['No detailed reason returned.'];
+    for (const r of reasons) {
+      const li = document.createElement('li');
+      li.textContent = humanizeClaimReason(formatReasonCode(r));
+      reasonsList.appendChild(li);
+    }
+  }
+  if (rawReasonsList) {
+    clearChildren(rawReasonsList);
     for (const r of reasons) {
       const li = document.createElement('li');
       li.textContent = formatReasonCode(r);
-      reasonsList.appendChild(li);
+      rawReasonsList.appendChild(li);
     }
   }
 
@@ -1690,8 +1730,10 @@ export function renderFilingsExplorer(state, handlers = {}) {
     title.className = 'panel-title';
     title.textContent = `${co.ticker || co.company_id} — ${co.name || co.company_id}`;
     const sub = document.createElement('p');
-    sub.className = 'panel-subtitle tech-mono';
-    sub.textContent = `CIK ${co.cik || '—'} · Accession ${co.accession_number || '—'} · Filed ${co.filing_date || '—'} · Period end ${co.period_end || '—'}`;
+    sub.className = 'panel-subtitle';
+    const filedHuman = co.filing_date ? formatHumanDate(co.filing_date) : '—';
+    const periodHuman = co.period_end ? formatHumanDate(co.period_end) : '—';
+    sub.textContent = `SEC Form 20-F · Filed ${filedHuman} · Period ended ${periodHuman} · Accession ${co.accession_number || '—'}`;
     titleWrap.append(title, sub);
 
     const basisBadge = document.createElement('span');
@@ -1705,8 +1747,8 @@ export function renderFilingsExplorer(state, handlers = {}) {
     metaRow.className = 'filings-meta-row';
     if (co.acceptance_datetime) {
       const acc = document.createElement('span');
-      acc.className = 'body-subtle tech-mono';
-      acc.textContent = `SEC Acceptance: ${co.acceptance_datetime}`;
+      acc.className = 'body-subtle';
+      acc.textContent = `Accepted ${formatHumanDate(co.acceptance_datetime)} · CIK ${co.cik || '—'}`;
       metaRow.appendChild(acc);
     }
     if (co.canonical_locator && isSafeHttpsUrl(co.canonical_locator)) {
@@ -1714,8 +1756,8 @@ export function renderFilingsExplorer(state, handlers = {}) {
       link.href = co.canonical_locator;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.className = 'text-link body-subtle';
-      link.textContent = 'View Form 20-F on SEC.gov';
+      link.className = 'source-link-pill';
+      link.textContent = formatDescriptiveSourceLabel(co.canonical_locator, 'sec_edgar');
       metaRow.appendChild(link);
     }
     card.appendChild(metaRow);
@@ -1728,7 +1770,7 @@ export function renderFilingsExplorer(state, handlers = {}) {
 
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
-    for (const col of ['Metric', 'Verified Value', 'Passage Locator', 'Action']) {
+    for (const col of [t('filings.col_metric'), t('filings.col_value'), t('filings.col_locator'), t('filings.col_action')]) {
       const th = document.createElement('th');
       th.scope = 'col';
       th.textContent = col;
@@ -1766,20 +1808,27 @@ export function renderFilingsExplorer(state, handlers = {}) {
       const tdLoc = document.createElement('td');
       const locDiv = document.createElement('div');
       locDiv.className = 'body-subtle';
-      locDiv.textContent = m.passage_locator || '—';
+      const rawLoc = String(m.passage_locator || '—');
+      locDiv.textContent = rawLoc.replace(/^Form 20-F \([^)]+\)\s*[—-]\s*/i, '');
       tdLoc.appendChild(locDiv);
       if (m.permitted_excerpt && !data.excerpts_redacted) {
-        const exc = document.createElement('div');
-        exc.className = 'body-subtle tech-mono mt-1';
-        exc.textContent = m.permitted_excerpt;
-        tdLoc.appendChild(exc);
+        const excDetails = document.createElement('details');
+        excDetails.className = 'disclosure-box table-excerpt-details mt-1';
+        const excSummary = document.createElement('summary');
+        excSummary.className = 'disclosure-summary';
+        excSummary.textContent = t('filings.raw_excerpt');
+        const excBody = document.createElement('p');
+        excBody.className = 'body-subtle tech-mono mt-1';
+        excBody.textContent = m.permitted_excerpt;
+        excDetails.append(excSummary, excBody);
+        tdLoc.appendChild(excDetails);
       }
 
       const tdAct = document.createElement('td');
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-outline btn-sm';
-      btn.textContent = 'Check this figure';
+      btn.textContent = t('filings.check_figure');
       btn.addEventListener('click', () => {
         if (typeof handlers.onPrefillClaimFromMetric === 'function') {
           handlers.onPrefillClaimFromMetric(co, m);

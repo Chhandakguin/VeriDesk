@@ -583,7 +583,7 @@ def test_user_journeys_and_i18n(
 
         # Static pages: /methodology.html and /about.html
         page.goto(f"{live_server}/methodology.html", wait_until="networkidle")
-        assert "Methodology" in page.locator("h1").inner_text()
+        assert "How VeriDesk Works" in page.locator("h1").inner_text()
         page.locator("#methodology-tech-details summary").click()
         page.wait_for_function(
             "() => document.getElementById('tech-readiness-status')?.textContent === 'System ready'",

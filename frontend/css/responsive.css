@@ -43,9 +43,13 @@
     grid-template-columns: 1fr 1fr;
   }
 
-  .command-card > :first-child,
+  .command-card > :first-child {
+    grid-column: span 2;
+  }
+
   .command-card > :last-child {
     grid-column: span 2;
+    justify-self: start;
   }
 
   .lab-workspace-grid {
@@ -89,7 +93,8 @@
   }
 
   .site-header .lang-select {
-    max-width: 128px;
+    max-width: 152px;
+    padding: 6px 10px;
   }
 
   .mobile-menu-btn {
